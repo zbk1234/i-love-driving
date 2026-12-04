@@ -1,10 +1,13 @@
 import * as THREE from 'three';
-import { ROAD } from '../config.js';
+import { roadState } from '../core/roadmath.js';
 import { GeoBuilder, V3 } from './geo.js';
 import { worldMaterial, instancedGeo } from './materials.js';
+import {
+  DESERT_CHUNK, DESERT_COLUMNS, DESERT_ROW_STEP,
+  desertHeight, desertHabitat, desertPopulation,
+} from './desert-terrain.js';
 
 const TAU = Math.PI * 2;
-const GROUND_Y = -0.06;
 
 function random(seed) {
   let state = seed >>> 0;
@@ -15,14 +18,6 @@ function random(seed) {
     return ((n ^ (n >>> 14)) >>> 0) / 4294967296;
   };
 }
-
-const GROUND = /* glsl */ `
-  float desertHeight(float u, float az) {
-    float relief = sin(u * 0.012 + az * 0.006) * 0.48
-                 + sin(u * 0.029 - az * 0.011) * 0.22;
-    return -0.06 + smoothstep(28.0, 170.0, abs(u)) * relief;
-  }
-`;
 
 const NOISE = /* glsl */ `
   float desertNoise(vec2 p) {
@@ -78,15 +73,15 @@ function cactusStem(b, points, radii, segments = 28) {
   b.fan(rings[rings.length - 1], true);
 }
 
-function cactusGeometry() {
+function cactusGeometry(detail = true) {
   const b = new GeoBuilder();
   for (let variant = 0; variant < 3; variant++) {
     b.data(variant);
     const h = [5.6, 4.25, 6.4][variant];
     const radius = [0.33, 0.29, 0.37][variant];
-    const levels = [0, 0.16, 0.4, 0.64, 0.85, 0.94, 0.978, 0.994, 1];
+    const levels = detail ? [0, 0.16, 0.4, 0.64, 0.85, 0.94, 0.978, 0.994, 1] : [0, 0.5, 0.94, 1];
     cactusStem(b, levels.map((t) => V3(0.12 * t * t, h * t, 0.055 * Math.sin(t * 3))),
-      levels.map((t) => radius * (t < 0.94 ? 1 - t * 0.13 : Math.sqrt(Math.max(0.0008, 1 - ((t - 0.94) / 0.06) ** 2)) * 0.878)));
+      levels.map((t) => radius * (t < 0.94 ? 1 - t * 0.13 : Math.sqrt(Math.max(0.0008, 1 - ((t - 0.94) / 0.06) ** 2)) * 0.878)), detail ? 28 : 6);
     const arms = variant === 1 ? 1 : variant === 0 ? 2 : 3;
     for (let arm = 0; arm < arms; arm++) {
       const side = arm % 2 === 0 ? -1 : 1;
@@ -98,12 +93,12 @@ function cactusGeometry() {
         V3(side * 0.12, y, 0), V3(side * reach * 0.64, y + 0.02, z * 0.7),
         V3(side * reach, y + 0.37, z), V3(side * reach, top - 0.22, z),
       ]);
-      const points = curve.getPoints(8);
+      const points = curve.getPoints(detail ? 8 : 3);
       const r = radius * (arm === 2 ? 0.58 : 0.7);
       const radii = points.map((_, i) => r * (1 - i * 0.018));
       points.push(V3(side * reach, top - 0.1, z), V3(side * reach, top - 0.03, z), V3(side * reach, top, z));
       radii.push(r * 0.65, r * 0.36, 0.008);
-      cactusStem(b, points, radii, 20);
+      cactusStem(b, points, radii, detail ? 20 : 5);
     }
   }
   return b.build();
@@ -301,16 +296,95 @@ function canyonGeometry(layer) {
   return b.build();
 }
 
-function terrainGeometry() {
-  const b = new GeoBuilder();
-  const half = [0, ROAD.HALF_W, 18, 28, 42, 70, 110, 170, 260, 400, 600, 900, 1400, 2200, 3600, 6400];
-  const columns = [...half.slice(1).reverse().map((u) => -u), ...half];
-  b.color(0.63, 0.435, 0.255);
-  for (let z = 0; z > -12000; z -= 40) {
-    for (let i = 0; i < columns.length - 1; i++) {
-      b.quad(V3(columns[i], GROUND_Y, z), V3(columns[i + 1], GROUND_Y, z),
-        V3(columns[i + 1], GROUND_Y, z - 40), V3(columns[i], GROUND_Y, z - 40));
+function terrainGeometry(index, step) {
+  const columns = DESERT_COLUMNS.length;
+  const rows = DESERT_CHUNK / step + 1;
+  const count = columns * rows;
+  const positions = new Float32Array(count * 3);
+  const normals = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const indices = [];
+  for (let row = 0; row < rows; row++) {
+    const z = index * DESERT_CHUNK + row * step;
+    for (let col = 0; col < columns; col++) {
+      const u = DESERT_COLUMNS[col];
+      const k = row * columns + col;
+      const h = desertHeight(u, z);
+      const du = (desertHeight(u + 2, z) - desertHeight(u - 2, z)) / 4;
+      const dz = (desertHeight(u, z + 2) - desertHeight(u, z - 2)) / 4;
+      const normal = V3(-du, 1, -dz).normalize();
+      const habitat = desertHabitat(u, z);
+      positions.set([u, h, row * step], k * 3);
+      normals.set([normal.x, normal.y, normal.z], k * 3);
+      const rock = habitat.rock * 0.7;
+      const scrub = habitat.scrub * 0.18;
+      colors.set([0.65 - rock * 0.12 - scrub, 0.46 - rock * 0.18 - scrub * 0.5,
+        0.28 - rock * 0.12 - scrub * 0.4], k * 3);
+      if (row < rows - 1 && col < columns - 1) {
+        const a = k, b = k + 1, c = k + columns + 1, d = k + columns;
+        indices.push(a, c, b, a, d, c);
+      }
     }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('aEmis', new THREE.BufferAttribute(new Float32Array(count), 1));
+  geometry.setAttribute('aData', new THREE.BufferAttribute(new Float32Array(count), 1));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  geometry.computeBoundingBox();
+  // The vertex shader bends the strip by up to 115 m along the highway centreline.
+  geometry.boundingBox.min.x -= 115;
+  geometry.boundingBox.max.x += 115;
+  geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
+  return geometry;
+}
+
+function variants(geometry, count) {
+  const result = Array.from({ length: count }, () => new THREE.BufferGeometry());
+  for (const [name, attribute] of Object.entries(geometry.attributes)) {
+    const data = Array.from({ length: count }, () => []);
+    for (let i = 0; i < attribute.count; i++) {
+      const variant = geometry.attributes.aData.getX(i);
+      for (let j = 0; j < attribute.itemSize; j++) data[variant].push(attribute.array[i * attribute.itemSize + j]);
+    }
+    result.forEach((g, i) => g.setAttribute(name, new THREE.Float32BufferAttribute(data[i], attribute.itemSize)));
+  }
+  geometry.dispose();
+  return result;
+}
+
+function shrubProxyGeometry() {
+  const b = new GeoBuilder();
+  const rng = random(5301);
+  for (let kind = 0; kind < 3; kind++) {
+    b.data(kind).color(0.34, 0.32, 0.19);
+    for (let i = 0; i < 4; i++) {
+      const a = i * TAU / 4;
+      const h = 0.2 + rng() * 0.3;
+      ellipsoid(b, V3(Math.cos(a) * 0.28, h * 0.75, Math.sin(a) * 0.28), V3(0.32, h, 0.3), 5, 2);
+    }
+  }
+  return b.build();
+}
+
+function grassGeometry(blades) {
+  const b = new GeoBuilder();
+  const rng = random(716);
+  for (let i = 0; i < blades; i++) {
+    const angle = rng() * TAU;
+    const h = 0.16 + rng() * 0.45;
+    const x = (rng() - 0.5) * 0.25;
+    const z = (rng() - 0.5) * 0.25;
+    const dx = Math.cos(angle), dz = Math.sin(angle);
+    const n = V3(-dz, 0.2, dx).normalize();
+    b.color(0.46 + rng() * 0.1, 0.37 + rng() * 0.06, 0.18);
+    const a = V3(x - dx * 0.024, -0.04, z - dz * 0.024);
+    const c = V3(x + dx * 0.024, -0.04, z + dz * 0.024);
+    const tip = V3(x + dz * h * 0.6, h, z - dx * h * 0.6);
+    b.vert(a, n); b.vert(c, n); b.vert(tip, n);
   }
   return b.build();
 }
@@ -328,16 +402,11 @@ export function createDesert(placer) {
     return mesh;
   };
 
-  const sand = placer.add(worldMaterial({
-    vertPars: GROUND,
+  const sand = worldMaterial({
     place: /* glsl */ `
-      float wz = position.z + uBaseZ;
-      float az = wz + uOriginZ;
-      float h = desertHeight(position.x, az);
-      float du = (desertHeight(position.x + 0.5, az) - desertHeight(position.x - 0.5, az));
-      float dz = (desertHeight(position.x, az + 0.5) - desertHeight(position.x, az - 0.5));
-      wp = vec3(roadX(wz) + position.x, h, wz);
-      wn = normalize(vec3(-du, 1.0, du * roadDX(wz) - dz));
+      wp = (modelMatrix * vec4(position, 1.0)).xyz;
+      wp.x += roadX(wp.z);
+      wn = normalize(vec3(normal.x, normal.y, normal.z - roadDX(wp.z) * normal.x));
     `,
     fragPars: NOISE,
     surface: /* glsl */ `
@@ -345,7 +414,10 @@ export function createDesert(placer) {
       float u = abs(vWp.x - roadX(vWp.z));
       float broad = desertNoise(p * 0.012);
       float wash = desertNoise(p * vec2(0.058, 0.031));
-      albedo = mix(vec3(0.49, 0.315, 0.172), vec3(0.72, 0.52, 0.31), broad * 0.64 + wash * 0.36);
+      albedo *= 0.82 + broad * 0.24 + wash * 0.16;
+      float exposed = smoothstep(0.13, 0.48, 1.0 - N.y);
+      float strata = 0.5 + 0.5 * sin(vWp.y * 1.4 + broad * 4.0);
+      albedo = mix(albedo, vec3(0.51, 0.27, 0.15) * (0.86 + strata * 0.2), exposed);
       float gravel = (1.0 - smoothstep(18.0, 27.0, u)) * smoothstep(14.5, 16.0, u);
       albedo = mix(albedo, vec3(0.59, 0.425, 0.27), gravel * 0.6);
       float footprint = max(length(fwidth(p)), 0.0001);
@@ -357,13 +429,163 @@ export function createDesert(placer) {
       gloss = 0.015;
       shin = 8.0;
     `,
-  }), 40, 150);
-  add('desert-sand', terrainGeometry(), sand);
+  });
+  const chunks = new Map();
+  const pools = [];
+  const populationOffset = { value: 0 };
+  let populationOrigin = 0;
+  let lastPopulationCell = NaN;
+  let lastTerrainCell = NaN;
+  let detail = 0.72;
+
+  function population(name, kind, geometry, variant, lod, { wind = 0, surface = '', fragPars = '', motion = '' } = {}) {
+    const material = worldMaterial({
+      uniforms: {
+        uDesertTime: clock, uDesertViewerZ: viewerZ, uPopulationOffset: populationOffset,
+        uPopulationLod: { value: new THREE.Vector4(...lod) },
+      },
+      vertPars: /* glsl */ `
+        attribute vec4 aPlant;
+        attribute vec4 aShape;
+        uniform float uDesertTime;
+        uniform float uDesertViewerZ;
+        uniform float uPopulationOffset;
+        uniform vec4 uPopulationLod;
+        varying float vPlantDistance;
+      `,
+      place: /* glsl */ `
+        float iz = aPlant.z + uPopulationOffset;
+        float u = aPlant.x;
+        float scale = aPlant.w;
+        float phase = aShape.z;
+        float yaw = aShape.x;
+        vec3 p = position * scale;
+        vec3 n = normal;
+        ${motion}
+        float cs = cos(yaw), sn = sin(yaw);
+        p.xz = mat2(cs, -sn, sn, cs) * p.xz;
+        n.xz = mat2(cs, -sn, sn, cs) * n.xz;
+        p.x += sin(uDesertTime * 0.7 + phase + position.y * 1.3) * pow(max(position.y, 0.0), 2.0) * ${wind.toFixed(3)};
+        float z = iz + p.z;
+        wp = vec3(roadX(z) + u + p.x, aPlant.y + p.y, z);
+        wn = normalize(vec3(n.x, n.y, n.z - roadDX(z) * n.x));
+        vCol *= aShape.y;
+        vPlantDistance = length(vec2(u, iz - uDesertViewerZ));
+      `,
+      fragPars: /* glsl */ `
+        uniform vec4 uPopulationLod;
+        varying float vPlantDistance;
+        ${fragPars}
+      `,
+      surface: /* glsl */ `
+        float noise = hash21(floor(gl_FragCoord.xy));
+        float nearFade = uPopulationLod.y > 0.0 ? smoothstep(uPopulationLod.x, uPopulationLod.y, vPlantDistance) : 1.0;
+        float farFade = 1.0 - smoothstep(uPopulationLod.z, uPopulationLod.w, vPlantDistance);
+        if (noise >= farFade || noise < 1.0 - nearFade) discard;
+        gloss = 0.01;
+        shin = 8.0;
+        ${surface}
+      `,
+    });
+    const instanced = instancedGeo(geometry, 0);
+    instanced.setAttribute('aPlant', new THREE.InstancedBufferAttribute(new Float32Array(8192 * 4), 4).setUsage(THREE.DynamicDrawUsage));
+    instanced.setAttribute('aShape', new THREE.InstancedBufferAttribute(new Float32Array(8192 * 4), 4).setUsage(THREE.DynamicDrawUsage));
+    const mesh = add(name, instanced, material);
+    pools.push({ kind, variant, lod, mesh });
+  }
+
+  function updateTerrain(absoluteZ) {
+    const cell = Math.floor(absoluteZ / DESERT_CHUNK);
+    if (cell !== lastTerrainCell) {
+      const first = cell - 32, last = cell + 20;
+      for (const [index, chunk] of chunks) {
+        if (index >= first && index <= last) continue;
+        group.remove(chunk.mesh);
+        chunk.mesh.geometry.dispose();
+        chunks.delete(index);
+      }
+      for (let index = first; index <= last; index++) {
+        const distance = Math.abs((index + 0.5) * DESERT_CHUNK - absoluteZ);
+        const step = distance < 2000 ? DESERT_ROW_STEP : 40;
+        let chunk = chunks.get(index);
+        if (!chunk) {
+          const mesh = new THREE.Mesh(terrainGeometry(index, step), sand);
+          mesh.name = `desert-terrain-${index}`;
+          group.add(mesh);
+          const features = [];
+          const rng = random(index * 7919 + 8312);
+          if (index % 3 === 0) {
+            for (let layer = 0; layer < 3; layer++) {
+              const side = rng() < 0.5 ? -1 : 1;
+              const u = side * ([500, 1100, 2200][layer] + rng() * [400, 600, 1000][layer]);
+              const z = (index + rng()) * DESERT_CHUNK;
+              const radius = [150, 280, 480][layer];
+              const y = Math.min(desertHeight(u, z), desertHeight(u - radius, z), desertHeight(u + radius, z),
+                desertHeight(u, z - radius), desertHeight(u, z + radius)) - 12;
+              features.push({ kind: `mesa-${layer}`, variant: Math.floor(rng() * 2), u, z, y,
+                scale: 0.8 + rng() * 0.4, yaw: rng() * TAU, tint: 0.9 + rng() * 0.15, phase: rng() * TAU });
+            }
+          }
+          chunk = { mesh, step, plants: null, features };
+          chunks.set(index, chunk);
+        } else if (chunk.step !== step) {
+          chunk.mesh.geometry.dispose();
+          chunk.mesh.geometry = terrainGeometry(index, step);
+          chunk.step = step;
+        }
+        if (distance < 1800 && !chunk.plants) chunk.plants = desertPopulation(index);
+        if (distance >= 2000) chunk.plants = null;
+      }
+      lastTerrainCell = cell;
+    }
+    for (const [index, chunk] of chunks) chunk.mesh.position.z = index * DESERT_CHUNK - roadState.originZ;
+  }
+
+  function updatePopulation(absoluteZ) {
+    const cell = Math.floor(absoluteZ / 20);
+    if (cell !== lastPopulationCell) {
+      populationOrigin = Math.floor(absoluteZ / DESERT_CHUNK) * DESERT_CHUNK;
+      const entries = new Map();
+      for (const chunk of chunks.values()) {
+        for (const plant of [...(chunk.plants || []), ...chunk.features]) {
+          const key = `${plant.kind}-${plant.variant}`;
+          if (!entries.has(key)) entries.set(key, []);
+          entries.get(key).push(plant);
+        }
+      }
+      for (const pool of pools) {
+        const { mesh, kind, variant, lod } = pool;
+        const plants = mesh.geometry.attributes.aPlant;
+        const shapes = mesh.geometry.attributes.aShape;
+        let count = 0;
+        for (const plant of entries.get(`${kind}-${variant}`) || []) {
+          const distance = Math.hypot(plant.u, plant.z - absoluteZ);
+          if (distance < lod[0] - 30 || distance > lod[3] + 30) continue;
+          if (kind === 'grass' && plant.phase / TAU > detail) continue;
+          plants.setXYZW(count, plant.u, plant.y, plant.z - populationOrigin, plant.scale);
+          shapes.setXYZW(count, plant.yaw, plant.tint, plant.phase, 0);
+          count++;
+        }
+        plants.clearUpdateRanges();
+        shapes.clearUpdateRanges();
+        if (count) {
+          plants.addUpdateRange(0, count * 4);
+          shapes.addUpdateRange(0, count * 4);
+          plants.needsUpdate = true;
+          shapes.needsUpdate = true;
+        }
+        mesh.geometry.instanceCount = count;
+        mesh.visible = count > 0;
+      }
+      lastPopulationCell = cell;
+    }
+    populationOffset.value = populationOrigin - roadState.originZ;
+  }
 
   function scatter(name, geometry, options) {
     const {
       spacing, seed, minU, maxU, scale = [0.7, 1.3], density = 0.85,
-      ahead = 2600, behind = 480, motion = '', elevation = 'desertHeight(u, iz + uOriginZ)',
+      ahead = 2600, behind = 480, motion = '', elevation = '0.0',
       surface = 'gloss = 0.015; shin = 10.0;', fragPars = '',
     } = options;
     const back = Math.ceil(behind / spacing);
@@ -375,7 +597,6 @@ export function createDesert(placer) {
         uDesertScale: { value: new THREE.Vector2(...scale) }, uDesertDensity: { value: density },
       },
       vertPars: /* glsl */ `
-        ${GROUND}
         uniform float uDesertTime;
         uniform float uDesertViewerZ;
         uniform float uDesertSeed;
@@ -423,31 +644,31 @@ export function createDesert(placer) {
     add(name, instancedGeo(geometry, count), material);
   }
 
-  scatter('desert-saguaro', cactusGeometry(), {
-    spacing: 80, seed: 23, minU: 23, maxU: 195, scale: [0.62, 1.45], density: 0.82,
+  for (const detail of [true, false]) {
+    variants(cactusGeometry(detail), 3).forEach((geometry, variant) => {
+      population(`desert-cactus-${variant}-${detail ? 'near' : 'far'}`, 'cactus', geometry, variant,
+        detail ? [0, 0, 130, 180] : [130, 180, 1150, 1450]);
+    });
+    variants(detail ? shrubGeometry() : shrubProxyGeometry(), 3).forEach((geometry, variant) => {
+      population(`desert-shrub-${variant}-${detail ? 'near' : 'far'}`, 'shrub', geometry, variant,
+        detail ? [0, 0, 70, 110] : [70, 110, 420, 560], { wind: detail ? 0.035 : 0.02 });
+    });
+  }
+  variants(rockGeometry(), 4).forEach((geometry, variant) => {
+    population(`desert-rock-${variant}`, 'rock', geometry, variant, [0, 0, 650, 850], {
+      surface: 'albedo *= 0.94 + 0.06 * sin(vWp.y * 15.0);',
+    });
   });
-  scatter('desert-rocks', rockGeometry(), {
-    spacing: 60, seed: 147, minU: 21, maxU: 245, scale: [0.35, 1.8], density: 0.88,
-    surface: 'albedo *= 0.94 + 0.06 * sin(vWp.y * 15.0); gloss = 0.01;',
-  });
-  scatter('desert-sagebrush', shrubGeometry(), {
-    spacing: 40, seed: 319, minU: 19, maxU: 145, scale: [0.55, 1.35], density: 0.92, ahead: 2000,
-  });
-  scatter('desert-bones', skeletonGeometry(), {
-    spacing: 600, seed: 813, minU: 20.5, maxU: 25, scale: [0.8, 1.15], density: 0.76,
-  });
-  scatter('desert-tumbleweed', tumbleweedGeometry(), {
-    spacing: 200, seed: 421, minU: 22, maxU: 36, scale: [0.72, 1.24], density: 0.9, ahead: 2000,
+  population('desert-grass-near', 'grass', grassGeometry(9), 0, [0, 0, 45, 65], { wind: 0.1 });
+  population('desert-grass-mid', 'grass', grassGeometry(4), 0, [45, 65, 95, 135], { wind: 0.1 });
+  population('desert-bones', 'bones', skeletonGeometry(), 0, [0, 0, 130, 180]);
+  population('desert-tumbleweed', 'tumbleweed', tumbleweedGeometry(), 0, [0, 0, 180, 240], {
     motion: /* glsl */ `
-      float drift = sin(uDesertTime * 0.023 + phase) * 18.0;
-      iz += drift;
-      u += side * sin(uDesertTime * 0.051 + phase) * 1.5;
-      float roll = -drift / (0.73 * scale);
+      float roll = sin(uDesertTime * 0.12 + phase) * 0.14;
       mat2 spin = mat2(cos(roll), -sin(roll), sin(roll), cos(roll));
       p.yz = spin * p.yz;
       n.yz = spin * n.yz;
-      p.y += scale * 0.76 + abs(sin(roll * 3.0)) * 0.025;
-      yaw = 0.0;
+      p.y += scale * 0.7;
     `,
   });
   scatter('desert-birds', birdGeometry(), {
@@ -478,19 +699,24 @@ export function createDesert(placer) {
     shin = 8.0;
   `;
   for (let layer = 0; layer < 3; layer++) {
-    scatter(['desert-canyon', 'desert-distant-mesas', 'desert-horizon-ridges'][layer], canyonGeometry(layer), {
-      spacing: [400, 800, 1200][layer], seed: 1001 + layer * 211,
-      minU: [290, 790, 1650][layer], maxU: [630, 1430, 2650][layer],
-      scale: [0.72, 1.22], density: [0.64, 0.78, 0.76][layer],
-      ahead: 6000, behind: 4800, surface: strata, fragPars: NOISE,
+    variants(canyonGeometry(layer), 2).forEach((geometry, variant) => {
+      population(`desert-mesa-${layer}-${variant}`, `mesa-${layer}`, geometry, variant,
+        [0, 0, 4700, 6000], { surface: strata, fragPars: NOISE });
     });
   }
 
   return {
     group,
+    setQuality(key) {
+      detail = { low: 0.4, mid: 0.72, high: 0.9, ultra: 1 }[key];
+      lastPopulationCell = NaN;
+    },
     update(dt, player, time) {
       clock.value = time;
       viewerZ.value = player.z;
+      const absoluteZ = player.z + roadState.originZ;
+      updateTerrain(absoluteZ);
+      updatePopulation(absoluteZ);
     },
   };
 }

@@ -149,6 +149,7 @@ async function main(selectedScene, initialQuality) {
   if (params.has('manual')) vehicle.setAuto(false);
   if (params.has('wiper')) wipers.mode = params.get('wiper');
   traffic.reset(vehicle);
+  let qualityKey = initialQuality;
   const sceneKeys = ['city', 'desert', 'anji'];
   const sceneWipers = { city: wipers.mode, desert: 'off', anji: 'auto' };
   function setDrivingScene(scene) {
@@ -163,6 +164,7 @@ async function main(selectedScene, initialQuality) {
     if (roadChanged) vehicle.resetRoad();
     if (isDesert && !desert) {
       desert = createDesert(placer);
+      desert.setQuality(qualityKey);
       world.add(desert.group);
     }
     if (isAnji && !anji) {
@@ -193,7 +195,6 @@ async function main(selectedScene, initialQuality) {
   const fixedScale = Number(params.get('scale')) || 0;
   let dynScale = 1;
   let quality = QUALITY.mid;
-  let qualityKey = 'mid';
   function resize() {
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -217,6 +218,7 @@ async function main(selectedScene, initialQuality) {
     if (!QUALITY[key]) key = 'mid';
     qualityKey = key;
     quality = QUALITY[key];
+    desert?.setQuality(key);
     dynScale = 1;
     pipeline.configure({
       msaa: params.has('msaa') ? Number(params.get('msaa')) || 0 : quality.msaa,
