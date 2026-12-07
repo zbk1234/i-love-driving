@@ -136,7 +136,24 @@ vec3 shadeSurface(vec3 albedo, vec3 N, vec3 V, vec3 P, float gloss, float shin, 
 vec3 applyFog(vec3 col, vec3 P) {
   vec3 d = P - cameraPosition;
   float dist = length(d);
-  float T = exp(-dist * uFogDensity);
+  float opticalDepth = dist * uFogDensity;
+  if (uAnji > 0.5) {
+    float valleyMist = 0.0;
+    for (int i = 0; i < 3; i++) {
+      vec3 samplePoint = cameraPosition + d * (0.25 + float(i) * 0.25);
+      float az = samplePoint.z + uOriginZ;
+      float u = samplePoint.x - roadX(samplePoint.z);
+      float bankHeight = -14.0 + 7.0 * sin(az * 0.0021 + u * 0.003)
+        + 4.0 * sin(az * 0.0043 - u * 0.0013);
+      float layer = (samplePoint.y - bankHeight) / 34.0;
+      valleyMist += exp(-layer * layer) / 3.0;
+    }
+    float distanceFade = smoothstep(140.0, 650.0, dist);
+    opticalDepth += max(0.0, dist - 140.0) * distanceFade * (0.00016 + 0.00038 * valleyMist);
+    float farHaze = max(0.0, dist - 1000.0);
+    opticalDepth += farHaze * farHaze * 0.00000035;
+  }
+  float T = exp(-opticalDepth);
   col = mix(uFogColor * (1.0 + uFlash * 5.0), col, T);
   // 大灯光柱在雨雾里的散射
   vec3 Pm = cameraPosition + d * min(1.0, 16.0 / max(dist, 1e-3));

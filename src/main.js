@@ -11,6 +11,7 @@ import { Input } from './core/input.js';
 import { Placer } from './world/materials.js';
 import { createRoad } from './world/road.js';
 import { createProps } from './world/props.js';
+import { createCity } from './world/city.js';
 import { createDesert } from './world/desert.js';
 import { createAnji } from './world/anji.js';
 import { createSky } from './world/sky.js';
@@ -47,8 +48,10 @@ function fatal(msg) {
 // 画质平时用预设（开始页 / Q 键）；?scale= ?ws= ?msaa= ?drops= 可以单独覆盖预设里的某一项
 const params = new URLSearchParams(location.search);
 
-async function main(selectedScene, initialQuality) {
+async function main() {
   const canvas = $('view');
+  let started = false;
+  let previewTransition;
   let renderer;
   try {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
@@ -57,9 +60,6 @@ async function main(selectedScene, initialQuality) {
     return;
   }
   const audio = new AudioEngine({ samples: !params.has('nosample') });
-  // 点击时解锁音频，加载期间暂停，避免慢速网络下丢失用户手势。
-  audio.start();
-  await audio.ctx?.suspend();
   const model = await loadCarModel();
   $('start').textContent = '正在准备场景…';
 
@@ -85,9 +85,11 @@ async function main(selectedScene, initialQuality) {
   world.add(road.mesh);
   const cityProps = createProps(renderer, placer);
   world.add(cityProps);
+  let city = null;
   let desert = null;
   let anji = null;
-  world.add(createSky());
+  const sky = createSky();
+  world.add(sky);
   const traffic = new Traffic();
   world.add(traffic.group);
   const rain = createRain(Math.max(MAX_DROPS, Number(params.get('drops')) || 0));
@@ -145,11 +147,11 @@ async function main(selectedScene, initialQuality) {
   if (params.has('prof')) pipeline.prof = {};
   const vehicle = new Vehicle();
   const env = new Environment(params.get('t') || 'dusk', params.has('rain') ? clamp(Number(params.get('rain')), 0, 3) : 2);
-  const input = new Input();
+  const input = new Input({ enabled: false });
   if (params.has('manual')) vehicle.setAuto(false);
   if (params.has('wiper')) wipers.mode = params.get('wiper');
   traffic.reset(vehicle);
-  let qualityKey = initialQuality;
+  let qualityKey = 'low';
   const sceneKeys = ['city', 'desert', 'anji'];
   const sceneWipers = { city: wipers.mode, desert: 'off', anji: 'auto' };
   function setDrivingScene(scene) {
@@ -162,6 +164,11 @@ async function main(selectedScene, initialQuality) {
     setOrigin(roadState.originZ);
     syncRoad();
     if (roadChanged) vehicle.resetRoad();
+    if (scene === 'city' && !city) {
+      city = createCity();
+      city.setQuality(qualityKey);
+      world.add(city.group);
+    }
     if (isDesert && !desert) {
       desert = createDesert(placer);
       desert.setQuality(qualityKey);
@@ -169,10 +176,12 @@ async function main(selectedScene, initialQuality) {
     }
     if (isAnji && !anji) {
       anji = createAnji(placer);
+      anji.setQuality(qualityKey);
       world.add(anji.group);
     }
     env.setScene(scene);
     cityProps.visible = scene === 'city';
+    if (city) city.group.visible = scene === 'city';
     if (desert) desert.group.visible = isDesert;
     if (anji) anji.group.visible = isAnji;
     rain.mesh.visible = !isDesert;
@@ -181,7 +190,7 @@ async function main(selectedScene, initialQuality) {
     placer.update(vehicle.z);
     return env.sceneName;
   }
-  setDrivingScene(selectedScene);
+  setDrivingScene(sceneInputs.find((input) => input.checked).value);
 
   env.onThunder = (delay, strength) => {
     audio.thunder(delay, strength);
@@ -210,7 +219,10 @@ async function main(selectedScene, initialQuality) {
     camera.updateProjectionMatrix();
     G.uPixelAngle.value = (2 * Math.tan((camera.fov * DEG) / 2)) / (bh * pipeline.worldScale);
   }
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => {
+    resize();
+    if (!started) preview();
+  });
 
   // ------------------------------------------------------------------ 画质预设
   const qualityButtons = [...document.querySelectorAll('#quality [data-q]')];
@@ -218,7 +230,10 @@ async function main(selectedScene, initialQuality) {
     if (!QUALITY[key]) key = 'mid';
     qualityKey = key;
     quality = QUALITY[key];
+    city?.setQuality(key);
     desert?.setQuality(key);
+    anji?.setQuality(key);
+    sky.material.uniforms.uSkyDetail.value = { low: 0, mid: 1, high: 2, ultra: 2 }[key];
     dynScale = 1;
     pipeline.configure({
       msaa: params.has('msaa') ? Number(params.get('msaa')) || 0 : quality.msaa,
@@ -234,7 +249,7 @@ async function main(selectedScene, initialQuality) {
         l.shadow.map = null;
       }
     }
-    for (const b of qualityButtons) b.setAttribute('aria-pressed', String(b.dataset.q === key));
+    if (started) for (const b of qualityButtons) b.setAttribute('aria-pressed', String(b.dataset.q === key));
     if (remember) {
       try {
         localStorage.setItem('rd.quality', key);
@@ -244,7 +259,7 @@ async function main(selectedScene, initialQuality) {
     }
     resize();
   }
-  setQuality(initialQuality, false);
+  setQuality('low', false);
 
   // ------------------------------------------------------------------ 提示文字
   const toastEl = $('toast');
@@ -285,7 +300,6 @@ async function main(selectedScene, initialQuality) {
   });
 
   let highBeam = false;
-  let started = false;
   // 座椅高度微调（相对默认坐姿，米）。坐多高是很主观的事，所以记在本机，下次打开还是这个高度
   let seatDy = 0;
   try {
@@ -393,14 +407,22 @@ async function main(selectedScene, initialQuality) {
     }
   };
 
-  function start() {
+  function start(key) {
     if (started) return;
     started = true;
+    previewTransition?.cancel();
+    input.enabled = true;
+    audio.start();
+    audio.ctx?.resume();
+    setQuality(key, false);
+    simulate(0);
+    render();
     $('intro').classList.add('gone');
     $('intro').inert = true;
     $('intro').setAttribute('aria-busy', 'false');
-    audio.ctx?.resume();
     canvas.focus();
+    last = performance.now();
+    requestAnimationFrame(frame);
     setTimeout(() => toast('自动巡航中 · B 切换场景 · A/D 变道 · F 接管 · H 帮助', 3600), 1400);
     // 开车 2 秒后自动放第一首；列表为空或这期间已经按过 P 就不动
     setTimeout(() => {
@@ -451,6 +473,8 @@ async function main(selectedScene, initialQuality) {
     }
     placer.update(vehicle.z);
     if (env.isDesert) desert.update(dt, vehicle, time);
+    else if (env.isAnji) anji.update(dt, vehicle, time);
+    else city.update(dt, vehicle, time);
 
     // ---- 伸缩缝：前轴压过时车身一抖
     const jointIdx = Math.floor((vehicle.z + roadState.originZ - CAR.WHEELBASE / 2) / ROAD.JOINT_S);
@@ -700,12 +724,26 @@ async function main(selectedScene, initialQuality) {
     requestAnimationFrame(frame);
   }
 
+  function preview(animate = false) {
+    if (started) return;
+    previewTransition?.cancel();
+    const scene = sceneInputs.find((input) => input.checked).value;
+    if (scene !== env.scene) setDrivingScene(scene);
+    simulate(0);
+    // A single preview frame must refresh every mirror after a scene change or resize.
+    pipeline.frame = 0;
+    render();
+    if (animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      previewTransition = canvas.animate([
+        { filter: 'blur(14px)', opacity: 0.82 },
+        { filter: 'blur(0px)', opacity: 1 },
+      ], { duration: 1200, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' });
+    }
+  }
+
   Object.assign(debug, { renderer, world, cabinScene, camera, vehicle, traffic, env, wipers, pipeline, audio, G, simulate, render, setQuality, dropSims, driverWin, hud, setDrivingScene });
-  simulate(0);
-  render();
-  start();
-  last = performance.now();
-  requestAnimationFrame(frame);
+  preview();
+  return { start, preview };
 }
 
 const sceneInputs = [...document.querySelectorAll('input[name="scene"]')];
@@ -730,17 +768,26 @@ for (const button of qualityButtons) {
   });
 }
 
-$('start').addEventListener('click', async () => {
+let app;
+for (const input of sceneInputs) input.addEventListener('change', () => app?.preview(true));
+
+$('start').disabled = true;
+$('start').textContent = '正在加载预览…';
+$('intro').setAttribute('aria-busy', 'true');
+main().then((ready) => {
+  if (!ready) return;
+  app = ready;
+  $('start').disabled = false;
+  $('start').textContent = '开始驾驶';
+  $('intro').setAttribute('aria-busy', 'false');
+}).catch((e) => {
+  console.error(e);
+  fatal(`启动失败：${e.message}`);
+});
+
+$('start').addEventListener('click', () => {
   if ($('start').disabled) return;
-  const selectedScene = sceneInputs.find((input) => input.checked).value;
   $('start').disabled = true;
-  $('start').textContent = '正在加载车模…';
-  $('intro').setAttribute('aria-busy', 'true');
   for (const input of [...sceneInputs, ...qualityButtons]) input.disabled = true;
-  try {
-    await main(selectedScene, selectedQuality);
-  } catch (e) {
-    console.error(e);
-    fatal(`启动失败：${e.message}`);
-  }
+  app.start(selectedQuality);
 });

@@ -11,6 +11,8 @@ export const RAINS = [
 const PRESETS = {
   dusk: {
     name: '傍晚',
+    skyDay: 0.3,
+    skyNight: 0,
     skyTop: [0.085, 0.105, 0.15],
     fog: [0.15, 0.17, 0.205],
     skyAmb: [0.095, 0.115, 0.15],
@@ -26,6 +28,8 @@ const PRESETS = {
   },
   night: {
     name: '夜晚',
+    skyDay: 0,
+    skyNight: 1,
     skyTop: [0.014, 0.016, 0.023],
     fog: [0.046, 0.043, 0.045],
     skyAmb: [0.02, 0.022, 0.03],
@@ -42,6 +46,8 @@ const PRESETS = {
   // 大雨的白天：天是铅灰色的，能见度很低，车都开着灯
   day: {
     name: '白天',
+    skyDay: 1,
+    skyNight: 0,
     skyTop: [0.3, 0.33, 0.37],
     fog: [0.4, 0.43, 0.46],
     skyAmb: [0.33, 0.35, 0.38],
@@ -59,6 +65,8 @@ const PRESETS = {
 
 const DESERT = {
   name: '落日蓝调',
+  skyDay: 0.4,
+  skyNight: 0,
   skyTop: [0.035, 0.085, 0.23],
   fog: [0.22, 0.235, 0.36],
   skyAmb: [0.18, 0.25, 0.43],
@@ -75,6 +83,8 @@ const DESERT = {
 
 const ANJI = {
   name: '多云转阴',
+  skyDay: 1,
+  skyNight: 0,
   skyTop: [0.28, 0.32, 0.34],
   fog: [0.49, 0.55, 0.54],
   skyAmb: [0.46, 0.51, 0.48],
@@ -85,13 +95,13 @@ const ANJI = {
   exposure: 1.02,
   bloom: 0.18,
   cabin: 1.65,
-  fogK: 0.9,
+  fogK: 0.08,
   screens: 2.0,
 };
 
 const LAMP_TINT = [1.0, 0.6, 0.28];
 const KEYS3 = ['skyTop', 'fog', 'skyAmb', 'gndAmb'];
-const KEYS1 = ['lamp', 'window', 'head', 'exposure', 'bloom', 'cabin', 'fogK', 'screens'];
+const KEYS1 = ['skyDay', 'skyNight', 'lamp', 'window', 'head', 'exposure', 'bloom', 'cabin', 'fogK', 'screens'];
 
 export class Environment {
   constructor(time = 'dusk', rain = 2) {
@@ -192,6 +202,8 @@ export class Environment {
     G.uAnji.value = this.isAnji ? 1 : 0;
     G.uSunColor.value.setRGB(0.9, 0.32, 0.12).multiplyScalar(this.isDesert ? 1 : 0);
     G.uSkyTop.value.setRGB(...c.skyTop);
+    G.uSkyDay.value = c.skyDay;
+    G.uSkyNight.value = c.skyNight;
     G.uFogColor.value.setRGB(...c.fog);
     G.uSkyAmb.value.setRGB(...c.skyAmb);
     G.uGndAmb.value.setRGB(...c.gndAmb);

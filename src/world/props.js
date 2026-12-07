@@ -6,8 +6,8 @@ import { GeoBuilder, V3 } from './geo.js';
 import { worldMaterial, instancedGeo, PLACE_STRIP, PLACE_INSTANCED } from './materials.js';
 import { makeSignAtlas } from './signs.js';
 
-// 路侧设施：护栏、防眩板、路灯（含光晕）、轮廓标、门架标志、两侧楼群。
-// 全部是「z 的函数」：几何体只建一份，位置由顶点着色器按间距算出来，无限延伸且不需要在 CPU 上管理区块。
+// 路侧设施：护栏、防眩板、路灯（含光晕）、轮廓标、门架标志。楼群与地表由 city.js 管理。
+// 设施全部是「z 的函数」：几何体只建一份，位置由顶点着色器按间距算出来，无限延伸且不需要在 CPU 上管理区块。
 
 // 把一个 (u, y) 截面沿 -Z 拉伸成长条
 function stripGeometry(profile, length, step) {
@@ -302,79 +302,6 @@ export function createProps(renderer, placer) {
     frame(bl);
     sign(bl, 1.4, 14.6, 6.75, 8.4, 3);
     add(new THREE.Mesh(instancedGeo(bl.build(), 3), placer.add(makeMat(), 800, 1, 420)));
-  }
-
-  // ---------------------------------------------------------------- 两侧楼群（高架外，雾里的剪影 + 亮着的窗）
-  {
-    const b = new GeoBuilder();
-    b.box(0, 0.5, 0, 1, 1, 1);
-    const mat = placer.add(
-      worldMaterial({
-        vertPars: 'varying vec2 vFacade; varying float vWall; varying vec3 vSeed;',
-        fragPars: 'varying vec2 vFacade; varying float vWall; varying vec3 vSeed;',
-        place: /* glsl */ `
-          int id = gl_InstanceID;
-          int vi = id % 4;
-          float side = vi < 2 ? -1.0 : 1.0;
-          float row = float(vi % 2);
-          float z0 = uBaseZ - float(id / 4) * uSpacing;
-          float kAbs = floor((z0 + uOriginZ) / uSpacing + 0.5);
-          vec2 hs = vec2(kAbs, float(vi) * 7.0 + 3.0);
-          float h1 = hash21(hs);
-          float h2 = hash21(hs + 11.7);
-          float h3 = hash21(hs + 23.1);
-          float h4 = hash21(hs + 37.9);
-          float bw = mix(20.0, 44.0, h1);
-          float bd = mix(16.0, 30.0, h2);
-          float bh = mix(10.0, 50.0, h3 * h3) + row * mix(12.0, 80.0, h4);
-          float bu = side * (46.0 + bd * 0.5 + row * 62.0 + h2 * 22.0);
-          float iz = z0 + (h4 - 0.5) * 20.0;
-          vec3 lp = position * vec3(bd, bh + 24.0, bw);
-          lp.y -= 24.0;
-          wp = vec3(roadX(iz) + bu + lp.x, lp.y, iz + lp.z);
-          wn = normal;
-          vFacade = abs(normal.x) > 0.5 ? vec2(lp.z, lp.y) : vec2(lp.x, lp.y);
-          vWall = 1.0 - abs(normal.y);
-          vSeed = vec3(h1 * 97.0 + kAbs * 0.37, h3, h4);
-        `,
-        surface: /* glsl */ `
-          // 住宅楼（style=0）窗小而暖，亮灯的户数随机；写字楼（style=1）是横向的玻璃带，整层亮或整层暗
-          float style = step(0.55, vSeed.y);
-          vec2 q = vFacade / mix(vec2(1.9, 3.0), vec2(2.6, 3.6), style);
-          vec2 id = floor(q);
-          vec2 f = abs(fract(q) - 0.5);
-          vec2 wsz = mix(vec2(0.52, 0.42), vec2(0.9, 0.56), style) * 0.5;
-          vec2 aa = fwidth(q) * 0.75 + 1e-4;
-          float win = (1.0 - smoothstep(wsz.x - aa.x, wsz.x + aa.x, f.x)) * (1.0 - smoothstep(wsz.y - aa.y, wsz.y + aa.y, f.y));
-          float litFrac = mix(0.1, 0.34, vSeed.z);
-          float hw = hash21(id + vSeed.x);
-          float hfloor = hash21(vec2(id.y, vSeed.x));
-          float lit = mix(step(1.0 - litFrac, hw), step(0.55, hfloor) * step(0.25, hw), style);
-          vec3 warm = vec3(1.0, 0.66, 0.34);
-          vec3 cool = vec3(0.66, 0.82, 1.0);
-          float isCool = mix(step(0.8, hash21(id * 1.31 + vSeed.x + 5.0)), step(0.35, hfloor * 1.7 - 0.2), style);
-          vec3 wc = mix(warm, cool, isCool);
-          float br = 0.12 + 0.9 * pow(hash21(id * 0.77 + vSeed.x + 9.0), 2.0);
-          // 窗帘 / 室内的明暗变化
-          br *= 0.6 + 0.4 * smoothstep(0.0, wsz.y, f.y + 0.1 * hw);
-          vec3 em = wc * win * lit * br;
-          // 远处窗户不足一个像素：换成整面墙的平均亮度，避免闪烁
-          float litAvg = mix(litFrac, 0.34, style);
-          vec3 avg = mix(warm, cool, mix(0.2, 0.55, style)) * litAvg * wsz.x * wsz.y * 4.0 * 0.42;
-          em = mix(em, avg, smoothstep(0.35, 0.9, max(aa.x, aa.y)));
-          float tone = 0.65 + 0.6 * vSeed.z;
-          vec3 wall = mix(vec3(0.19, 0.185, 0.18), vec3(0.11, 0.125, 0.15), style) * tone;
-          // 雨水在外墙上留下的竖向水渍
-          wall *= 0.75 + 0.5 * texture2D(tNoise, vec2(vFacade.x * 0.06, vFacade.y * 0.008) + vSeed.x).a;
-          albedo = mix(wall, vec3(0.025, 0.032, 0.04), win * vWall);
-          emissive = em * vWall * uWindowGlow * 1.7;
-          gloss = 0.12 + 0.7 * win * vWall;
-        `,
-      }),
-      60,
-      4,
-    );
-    add(new THREE.Mesh(instancedGeo(b.build(), 16 * 4), mat));
   }
 
   return group;

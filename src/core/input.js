@@ -3,12 +3,14 @@
 const PREVENT = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab', 'PageUp', 'PageDown']);
 
 export class Input {
-  constructor() {
+  constructor({ enabled = true } = {}) {
+    this.enabled = enabled;
     this.keys = new Set();
     this.look = { x: 0, y: 0 };
     this.onPress = null;
 
     window.addEventListener('keydown', (e) => {
+      if (!this.enabled) return;
       if (PREVENT.has(e.code)) e.preventDefault();
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       this.keys.add(e.code);
@@ -18,6 +20,7 @@ export class Input {
     window.addEventListener('blur', () => this.keys.clear());
 
     const move = (x, y) => {
+      if (!this.enabled) return;
       this.look.x = Math.max(-1, Math.min(1, (x / window.innerWidth) * 2 - 1));
       this.look.y = Math.max(-1, Math.min(1, -((y / window.innerHeight) * 2 - 1)));
     };

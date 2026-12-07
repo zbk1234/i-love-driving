@@ -11,6 +11,9 @@ export const G = {
   uFogColor: { value: new THREE.Color(0.16, 0.18, 0.215) },
   uFogDensity: { value: 0.0045 },
   uSkyTop: { value: new THREE.Color(0.1, 0.125, 0.17) },
+  // Independent daylight / night visibility weights; only the sky declares these.
+  uSkyDay: { value: 0.3 },
+  uSkyNight: { value: 0 },
   uSkyAmb: { value: new THREE.Color(0.1, 0.12, 0.155) },
   uGndAmb: { value: new THREE.Color(0.03, 0.03, 0.035) },
 
