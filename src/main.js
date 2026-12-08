@@ -587,6 +587,7 @@ async function main() {
       l.shadow.needsUpdate = l.intensity > 0.04;
     });
     for (const sc of cabin.screens) sc.material.color.setScalar(env.cur.screens * sc.gain);
+    cabin.robot.update(dt, env.cur.screens);
     // HUD 和仪表屏一样跟着昼夜调亮度：白天要亮很多才压得住外景；角色的视线跟着鼠标
     hud.update(dt, 0.55 * env.cur.screens, input.look, camera, cabin.group.matrixWorld);
 

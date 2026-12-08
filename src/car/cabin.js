@@ -3,6 +3,7 @@ import { CAR } from '../config.js';
 import { G } from '../core/globals.js';
 import { createGlassGeometries, createGlassMaterial, applyGlassCaustics } from './glass.js';
 import { Cluster, CenterScreen } from './cluster.js';
+import { createDashboardRobot } from './robot.js';
 
 // 驾驶舱（左舵）：车身和内饰来自车模，这里负责换材质、接上会动的部分——
 // 方向盘、仪表和屏幕（实时画的贴图）、车窗（雨滴着色器）。
@@ -84,7 +85,7 @@ export function createCabin(model) {
   };
   const hidden = (x, y, z) => outsideMirror(x, y, z) || underFloor(x, y);
   for (const part of model.body) {
-    if (OUTSIDE.has(part.name)) continue;
+    if (OUTSIDE.has(part.name) || part.node === 'Dash001') continue;
     const test = MIRROR_MATERIALS.has(part.name) ? hidden : underFloor;
     addPart(part, group, false, dropTriangles(part.geometry, test));
   }
@@ -116,6 +117,11 @@ export function createCabin(model) {
     can.receiveShadow = true;
     group.add(can);
   }
+
+  const robot = createDashboardRobot(model.robot, {
+    reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  });
+  group.add(robot.group);
 
   // ------------------------------------------------------------ 主驾仪表屏 / 中控屏（自发光）
   const cluster = new Cluster();
@@ -173,5 +179,5 @@ export function createCabin(model) {
   skyFill.target.position.set(0, 1.0, 0);
   group.add(skyFill, skyFill.target);
 
-  return { group, wheel, cluster, screen, screens, glass, caustics, winDown: glassGeo.left.userData.down, matBg, clusterGlow, skyFill };
+  return { group, wheel, robot, cluster, screen, screens, glass, caustics, winDown: glassGeo.left.userData.down, matBg, clusterGlow, skyFill };
 }

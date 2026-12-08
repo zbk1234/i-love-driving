@@ -73,6 +73,14 @@ export const CAN = {
   YAW: -0.98,
 };
 
+export const DASHBOARD_ROBOT = {
+  MODEL: 'models/dashboard-robot.glb',
+  POS: [0, 1.0, -0.755],
+  SCALE: 1.35,
+  HEAD_SCALE: 1.12,
+  HEAD_INSET: 0.002,
+};
+
 // 前挡风玻璃曲面参数（玻璃坐标 gx 横向、gy 沿玻璃向上，单位米）。
 // 车内看到的玻璃用的是模型自己的网格；这组参数是对它的拟合，
 // 用来在「玻璃坐标」和车体坐标之间互相换算（雨刮的位置、水珠的坐标都靠它）。
