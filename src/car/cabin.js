@@ -11,6 +11,7 @@ import { createDashboardRobot } from './robot.js';
 // 整车有 50 多万个三角形，其中一大半从驾驶位永远看不到，画它们纯属浪费（集显上尤其明显）：
 // 车漆、车灯、灯罩、牌照——这些只在外景通道里画看得见的那一小部分（见 exterior.js）
 const OUTSIDE = new Set(['body', 'Light', 'glass', 'white']);
+const FRONT_DOOR_SKINS = new Set(['DoorFrLeft015', 'DoorFrRight014']);
 // 这几种材质车内车外都有（窗框饰条、镀铬件、亮黑饰板），车内要画，但不用它们投影：顶棚和立柱的内饰板已经把光挡住了
 const NO_SHADOW = new Set(['chrome_d', 'black_shiny', 'vd_glass']);
 // 座椅、后门、尾门：三角形很多（座椅就有 9 万多），影子只落在地板和后排，从驾驶位几乎看不到，也不投影
@@ -83,8 +84,18 @@ export function createCabin(model) {
     parent.add(m);
     return m;
   };
+  const doorBacking = new THREE.MeshLambertMaterial({ color: 0x202326, side: THREE.DoubleSide, vertexColors: true });
+  applyGlassCaustics(doorBacking, caustics);
   const hidden = (x, y, z) => outsideMirror(x, y, z) || underFloor(x, y);
   for (const part of model.body) {
+    // 门内饰与立柱不封闭，完整外板必须在车内深度通道挡住缝隙。
+    if (FRONT_DOOR_SKINS.has(part.node) && part.name === 'body') {
+      const m = new THREE.Mesh(part.geometry, doorBacking);
+      m.name = part.node;
+      m.receiveShadow = true;
+      group.add(m);
+      continue;
+    }
     if (OUTSIDE.has(part.name) || part.node === 'Dash001') continue;
     const test = MIRROR_MATERIALS.has(part.name) ? hidden : underFloor;
     addPart(part, group, false, dropTriangles(part.geometry, test));
@@ -122,6 +133,14 @@ export function createCabin(model) {
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   });
   group.add(robot.group);
+  for (const dog of [model.dog, model.passengerDog]) {
+    dog.traverse((o) => {
+      if (!o.isMesh) return;
+      o.receiveShadow = true;
+      applyGlassCaustics(o.material, caustics);
+    });
+    group.add(dog);
+  }
 
   // ------------------------------------------------------------ 主驾仪表屏 / 中控屏（自发光）
   const cluster = new Cluster();

@@ -187,8 +187,8 @@ export class Traffic {
       c.mesh.visible = false;
     }
     this.scene = scene;
-    this.same = scene === 'desert' ? this.desertSame : scene === 'anji' ? this.anjiSame : this.citySame;
-    this.opp = scene === 'desert' ? this.desertOpp : scene === 'anji' ? this.anjiOpp : this.cityOpp;
+    this.same = scene === 'desert' ? this.desertSame : (scene === 'anji' || scene === 'meili') ? this.anjiSame : this.citySame;
+    this.opp = scene === 'desert' ? this.desertOpp : (scene === 'anji' || scene === 'meili') ? this.anjiOpp : this.cityOpp;
     this.passby.gain = 0;
     this.passby.pan = 0;
     this.reset(player);
@@ -219,7 +219,7 @@ export class Traffic {
 
   _spawnSame(c, player, forceDz) {
     const lane = ROAD.LANES === 1 ? 0 : c.kind === 'motorcycle' ? ROAD.LANES - 1 : c.heavy ? (Math.random() < 0.65 ? ROAD.LANES - 1 : 1) : Math.floor(Math.random() * ROAD.LANES);
-    const vDes = ((this.scene === 'anji' ? 11.5 : [27.5, 23.5, 19.5][lane]) + rand(-2, 2)) * (c.heavy ? 0.93 : 1);
+    const vDes = ((ROAD.LANES === 1 ? 11.5 : [27.5, 23.5, 19.5][lane]) + rand(-2, 2)) * (c.heavy ? 0.93 : 1);
     const faster = vDes > player.speed + 1.5;
     const dz = forceDz ?? (faster ? rand(170, 255) : -rand(430, 660));
     const z = player.z + dz;
@@ -236,7 +236,7 @@ export class Traffic {
     const z = player.z + dz;
     const u = -laneCenter(lane);
     if (!this._laneClear(this.opp, c, u, z, 60)) return;
-    Object.assign(c, { u, targetU: u, z, v: (this.scene === 'anji' ? 11 : [27, 24, 20][lane]) + rand(-2, 2), active: true });
+    Object.assign(c, { u, targetU: u, z, v: (ROAD.LANES === 1 ? 11 : [27, 24, 20][lane]) + rand(-2, 2), active: true });
     c.mesh.visible = true;
   }
 

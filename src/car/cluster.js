@@ -689,17 +689,152 @@ export class Cluster {
   }
 }
 
-// ------------------------------------------------------------------ 中控屏：上面是导航地图，下面两张卡片（收音机、车辆状态），最底下一条状态栏
+function drawShuangqiaoMap(ctx) {
+  ctx.fillStyle = '#222e43';
+  ctx.fillRect(0, 0, 720, 500);
+  const path = (points) => {
+    ctx.beginPath();
+    points.forEach(([x, y], i) => i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+  };
+  const blocks = [
+    [12, 135, 56, 112], [124, 194, 91, 54], [238, 194, 96, 53],
+    [410, 196, 123, 53], [558, 197, 69, 53], [649, 133, 62, 114],
+    [130, 348, 86, 67], [236, 348, 98, 67], [410, 348, 123, 66],
+    [559, 348, 69, 65], [646, 348, 66, 65], [128, 450, 206, 50],
+    [410, 452, 122, 48], [558, 451, 154, 49],
+  ];
+  ctx.fillStyle = '#26344a';
+  for (const [x, y, w, h] of blocks) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 5);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#243e46';
+  for (const [x, y, w, h] of [[129, 123, 200, 30], [411, 129, 122, 25], [16, 350, 50, 120], [414, 365, 64, 35]]) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 7);
+    ctx.fill();
+  }
+  // Offline schematic: named roads retain their relative layout, not survey geometry.
+  const roads = [
+    { points: [[225, 130], [225, 500]], width: 1.6 },
+    { points: [[546, 130], [546, 500]], width: 1.6 },
+    { points: [[638, 130], [638, 500]], width: 1.6 },
+    { points: [[0, 260], [720, 260]], width: 1.8 },
+    { points: [[115, 340], [720, 340]], width: 1.6 },
+    { points: [[115, 422], [720, 422]], width: 1.8 },
+    { points: [[0, 173], [310, 177], [720, 167]], width: 3.2 },
+    { points: [[375, 170], [375, 304], [366, 435], [382, 500]], width: 3.5 },
+    { points: [[593, 125], [587, 302], [591, 435], [592, 500]], width: 3 },
+    { points: [[0, 441], [348, 436], [720, 443]], width: 4, express: true },
+    { points: [[87, 0], [87, 240], [97, 310], [106, 500]], width: 5, express: true },
+    { points: [[-20, 298], [97, 304], [375, 304], [590, 299], [740, 299]], width: 5.5, express: true },
+  ];
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const casing of [true, false]) {
+    for (const road of roads) {
+      path(road.points);
+      ctx.strokeStyle = casing ? '#293f56' : road.express ? '#4c9cb7' : '#48687d';
+      ctx.lineWidth = road.width + (casing ? 0.8 : 0);
+      ctx.stroke();
+    }
+  }
+  const route = [[255, 304], [375, 304], [590, 299], [740, 299]];
+  for (const [width, color] of [[8, '#254959'], [6, '#299caa'], [4.5, '#40d7d0']]) {
+    path(route);
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#e0ffff';
+  ctx.lineWidth = 1.2;
+  for (const x of [433, 487, 541, 620, 674]) {
+    const y = 304 - Math.min(1, (x - 375) / 215) * 5;
+    path([[x - 1.8, y - 1.8], [x + 0.2, y], [x - 1.8, y + 1.8]]);
+    ctx.stroke();
+  }
+  const label = (text, x, y, size = 22, color = '#d9e8f3', angle = 0) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `500 ${size}px ${FONT}`;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#222e43';
+    ctx.strokeText(text, 0, 0);
+    ctx.fillStyle = color;
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  };
+  label('朝阳路', 445, 173);
+  label('京通快速路', 474, 277, 24, '#c2ecf5');
+  label('东五环', 86, 209, 19, '#c2ecf5', -Math.PI / 2);
+  label('双桥路', 369, 399, 19, '#bacfdc', -Math.PI / 2);
+  label('管庄路', 591, 384, 18, '#bacfdc', -Math.PI / 2);
+  label('广渠路', 234, 438, 21, '#c2ecf5');
+  label('中国传媒大学', 225, 215, 18);
+  label('管庄', 589, 224, 25, '#d9e8f3');
+  label('双桥地区', 470, 396, 23, '#a8c2d5');
+  for (const [name, x] of [['传媒大学', 221], ['双桥', 374]]) {
+    ctx.fillStyle = '#338f9e';
+    ctx.beginPath();
+    ctx.roundRect(x - 8, 333, 16, 16, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 12px ${FONT}`;
+    ctx.fillText('M', x, 342);
+    label(name, x + 14 + name.length * 9, 342, 18);
+  }
+  ctx.fillStyle = 'rgba(64, 215, 208, 0.18)';
+  ctx.beginPath();
+  ctx.arc(374, 303, 35, 0, TAU);
+  ctx.fill();
+  ctx.save();
+  ctx.shadowColor = 'rgba(64, 215, 208, 0.3)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#d7f7fc';
+  ctx.beginPath();
+  ctx.arc(374, 303, 23, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+  path([[394, 303], [362, 288], [369, 303], [362, 318]]);
+  ctx.closePath();
+  ctx.fillStyle = '#13798f';
+  ctx.fill();
+  ctx.fillStyle = '#30445c';
+  ctx.beginPath();
+  ctx.arc(674, 47, 25, 0, TAU);
+  ctx.fill();
+  label('北', 674, 47, 19, '#d9e8f3');
+  ctx.fillStyle = 'rgba(26, 39, 58, 0.96)';
+  ctx.fillRect(0, 465, 720, 35);
+  ctx.fillStyle = '#40d7d0';
+  ctx.beginPath();
+  ctx.arc(25, 482, 5, 0, TAU);
+  ctx.fill();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `500 20px ${FONT}`;
+  ctx.fillStyle = '#d9e8f3';
+  ctx.fillText('北京市朝阳区 · 双桥', 40, 483);
+  ctx.textAlign = 'right';
+  ctx.font = `400 16px ${FONT}`;
+  ctx.fillStyle = '#9ab3c8';
+  ctx.fillText('离线示意导航', 700, 483);
+}
+
 export class CenterScreen {
   constructor() {
-    Object.assign(this, panel(720, 792));
+    Object.assign(this, panel(720, 792, 1.5));
     this._acc = 100;
     this._dist = 0; // 行驶里程，用来让导航的「还有多远」往下走
-    // 固定的随机路网
-    let seed = 7;
-    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    this.streets = [];
-    for (let i = 0; i < 14; i++) this.streets.push([rnd() * 720, rnd() * 500, rnd() * TAU, 260 + rnd() * 700, rnd() < 0.3 ? 7 : 3]);
+    const map = canvas2d(720, 500, 1.5);
+    drawShuangqiaoMap(map.ctx);
+    this.map = map.canvas;
   }
 
   update(dt, s) {
@@ -714,65 +849,49 @@ export class CenterScreen {
     ctx.fillStyle = '#0a0f15';
     ctx.fillRect(0, 0, W, H);
 
-    // ---- 地图
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, W, MAP);
-    ctx.clip();
-    ctx.lineCap = 'round';
-    for (const [x, y, a, len, w] of this.streets) {
-      ctx.strokeStyle = w > 4 ? '#27313d' : '#19212b';
-      ctx.lineWidth = w * 2.2;
-      ctx.beginPath();
-      ctx.moveTo(x - Math.cos(a) * len, y - Math.sin(a) * len);
-      ctx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
-      ctx.stroke();
-    }
-    // 规划路线（高架）
-    ctx.strokeStyle = '#2f7de0';
-    ctx.lineWidth = 12;
-    ctx.beginPath();
-    ctx.moveTo(330, MAP + 20);
-    ctx.bezierCurveTo(345, 360, 430, 320, 450, 210);
-    ctx.bezierCurveTo(465, 120, 540, 90, 570, -20);
-    ctx.stroke();
-    // 自车位置
-    ctx.fillStyle = '#eaf2ff';
-    ctx.beginPath();
-    ctx.moveTo(338, 376);
-    ctx.lineTo(362, 428);
-    ctx.lineTo(338, 416);
-    ctx.lineTo(314, 428);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+    ctx.drawImage(this.map, 0, 0, W, MAP);
 
-    // 转向提示卡片：距离跟着里程往下走，走完一段再从头来
     const left = 2.4 - ((this._dist / 1000) % 2.4);
-    ctx.fillStyle = 'rgba(14,22,32,0.92)';
+    ctx.fillStyle = '#263f56';
     ctx.beginPath();
-    ctx.roundRect(24, 24, 400, 128, 16);
+    ctx.roundRect(16, 14, 590, 112, 14);
     ctx.fill();
+    ctx.strokeStyle = '#78ede7';
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(65, 97);
+    ctx.lineTo(65, 40);
+    ctx.moveTo(44, 61);
+    ctx.lineTo(65, 40);
+    ctx.lineTo(86, 61);
+    ctx.stroke();
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#eaf2ff';
-    ctx.font = `600 48px ${FONT}`;
-    ctx.fillText(left >= 1 ? `${left.toFixed(1)} 公里` : `${Math.round(left * 100) * 10} 米`, 50, 70);
-    ctx.fillStyle = '#9db2c8';
-    ctx.font = `400 26px ${FONT}`;
-    ctx.fillText('沿环城高架继续行驶', 50, 120);
-    // 当前车速
-    ctx.fillStyle = 'rgba(14,22,32,0.92)';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `600 42px ${FONT}`;
+    ctx.fillText(left >= 1 ? `${left.toFixed(1)} 公里` : `${Math.round(left * 100) * 10} 米`, 113, 51);
+    ctx.font = `500 23px ${FONT}`;
+    ctx.fillText('继续直行', 356, 53);
+    ctx.fillStyle = '#b9d6e7';
+    ctx.font = `400 25px ${FONT}`;
+    ctx.fillText('京通快速路 · 通州方向', 113, 98);
+
+    ctx.fillStyle = '#30445c';
     ctx.beginPath();
-    ctx.arc(W - 74, MAP - 74, 50, 0, TAU);
+    ctx.arc(W - 57, MAP - 91, 38, 0, TAU);
     ctx.fill();
+    ctx.strokeStyle = '#55708d';
+    ctx.lineWidth = 2;
+    ctx.stroke();
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#eaf2ff';
-    ctx.font = `600 38px ${FONT}`;
-    ctx.fillText(String(Math.round(s.speed * 3.6)), W - 74, MAP - 82);
-    ctx.fillStyle = '#8fa3b8';
-    ctx.font = `400 18px ${FONT}`;
-    ctx.fillText('km/h', W - 74, MAP - 48);
+    ctx.fillStyle = '#e3f3ff';
+    ctx.font = `600 34px ${FONT}`;
+    ctx.fillText(String(Math.round(s.speed * 3.6)), W - 57, MAP - 98);
+    ctx.fillStyle = '#b2c9dc';
+    ctx.font = `400 16px ${FONT}`;
+    ctx.fillText('km/h', W - 57, MAP - 69);
 
     // ---- 两张卡片
     const card = (x, title, lines) => {

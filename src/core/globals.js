@@ -11,7 +11,7 @@ export const G = {
   uFogColor: { value: new THREE.Color(0.16, 0.18, 0.215) },
   uFogDensity: { value: 0.0045 },
   uSkyTop: { value: new THREE.Color(0.1, 0.125, 0.17) },
-  // Independent daylight / night visibility weights; only the sky declares these.
+  // Independent daylight / night visibility weights.
   uSkyDay: { value: 0.3 },
   uSkyNight: { value: 0 },
   uSkyAmb: { value: new THREE.Color(0.1, 0.12, 0.155) },
@@ -19,6 +19,7 @@ export const G = {
 
   uDesert: { value: 0 },
   uAnji: { value: 0 },
+  uMeili: { value: 0 },
   uSunDir: { value: new THREE.Vector3(-0.22, 0.018, -1).normalize() },
   uSunColor: { value: new THREE.Color(0, 0, 0) },
   uLampColor: { value: new THREE.Color(1.0, 0.6, 0.28) },
@@ -34,6 +35,9 @@ export const G = {
 
   uReflPass: { value: 0 },
   uRain: { value: 0.7 },
+  uSnow: { value: 0 },
+  uSnowCover: { value: 0 },
+  uSnowTime: { value: 0 },
   uPixelAngle: { value: 0.001 },
 
   tNoise: { value: null },

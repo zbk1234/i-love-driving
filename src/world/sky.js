@@ -68,6 +68,107 @@ export function createSky() {
         return 1.0 - smoothstep(max(0.0, radius - aa), radius + aa, distanceToDisc);
       }
 
+      // Seamless 3D value noise in a fixed celestial frame, never in car/world position.
+      float meiliHash(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+
+      float meiliNoise(vec3 p) {
+        vec3 cell = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(meiliHash(cell), meiliHash(cell + vec3(1.0, 0.0, 0.0)), f.x),
+              mix(meiliHash(cell + vec3(0.0, 1.0, 0.0)), meiliHash(cell + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+          mix(mix(meiliHash(cell + vec3(0.0, 0.0, 1.0)), meiliHash(cell + vec3(1.0, 0.0, 1.0)), f.x),
+              mix(meiliHash(cell + vec3(0.0, 1.0, 1.0)), meiliHash(cell + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+      }
+
+      // Triplanar BA detail has neither longitude seams nor polar stretching. RG are normals.
+      vec2 meiliGrain(vec3 q, float scale) {
+        vec3 weights = q * q; // q is unit length, so these weights sum to one.
+        return texture2D(tNoise, q.yz * scale + vec2(0.13, 0.47)).ba * weights.x
+          + texture2D(tNoise, q.zx * scale + vec2(0.61, 0.23)).ba * weights.y
+          + texture2D(tNoise, q.xy * scale + vec2(0.37, 0.79)).ba * weights.z;
+      }
+
+      // Nine local cells per layer, not a loop over the entire star catalogue.
+      vec3 meiliStarLayer(vec3 d, vec2 plane, float pixelWidth, float scale, float radius, float seed, float coverage) {
+        float cellFootprint = pixelWidth * scale * (1.0 + dot(plane, plane)) * 0.5;
+        float resolved = 1.0 - smoothstep(0.35, 0.72, cellFootprint);
+        if (resolved <= 0.0) return vec3(0.0);
+        vec2 cell = floor(plane * scale);
+        vec3 stars = vec3(0.0);
+        for (int y = -1; y <= 1; y++) {
+          for (int x = -1; x <= 1; x++) {
+            vec2 id = cell + vec2(float(x), float(y));
+            float pick = hash21(id + seed);
+            float selected = 1.0 - smoothstep(coverage - 0.01, coverage + 0.01, pick);
+            if (selected > 0.0) {
+              vec2 p = (id + hash22(id + seed + 19.7)) / scale;
+              float p2 = dot(p, p);
+              vec3 axis = vec3(2.0 * p.x, 1.0 - p2, 2.0 * p.y) / (1.0 + p2);
+              float r = radius * mix(0.55, 1.0, hash21(id + seed + 43.1));
+              float filterWidth = max(pixelWidth, r * 0.5);
+              float point = 1.0 - smoothstep(max(0.0, r - filterWidth), r + filterWidth, length(d - axis));
+              point *= min(1.0, r * r / (filterWidth * filterWidth));
+              vec3 tint = mix(vec3(0.59, 0.76, 1.0), vec3(1.0, 0.82, 0.62), hash21(id + seed + 91.3));
+              stars += tint * point * selected * mix(0.22, 0.78, hash21(id + seed + 7.5));
+            }
+          }
+        }
+        return stars * resolved;
+      }
+
+      vec3 meiliNightSky(vec3 d, vec2 plane, float pixelWidth) {
+        // The tilted great circle crosses -Z at 19 degrees elevation; its core is at 22.
+        // A driver sees it above the forward peaks, not just through a roof/rear window.
+        vec3 normal = normalize(vec3(-0.52, 0.80, 0.28));
+        vec3 coreDir = normalize(vec3(0.10, 0.415, -1.0));
+        vec3 tangent = normalize(cross(normal, coreDir));
+        vec3 q = vec3(dot(d, tangent), dot(d, normal), dot(d, coreDir));
+        float broad = meiliNoise(q * 5.5 + vec3(3.1, 7.4, 1.8));
+        float folds = meiliNoise(q * 19.0 + vec3(broad * 1.3, 4.2, 9.7));
+        float filament = folds;
+        if (uSkyDetail > 0.5) {
+          vec2 grain = meiliGrain(q, 1.7);
+          filament += (grain.x - 0.5) * 0.30 + (grain.y - 0.5) * 0.18;
+        }
+        if (uSkyDetail > 1.5) {
+          float fine = meiliNoise(q * 61.0 + vec3(folds * 1.3, 12.8, 5.4));
+          filament += (fine - 0.5) * 0.48 + (meiliGrain(q, 12.6).y - 0.5) * 0.24;
+        }
+        filament = clamp(filament, 0.0, 1.0);
+        float latitude = q.y + (broad - 0.5) * 0.055;
+        float width = mix(0.065, 0.16, broad);
+        float band = exp(-latitude * latitude / (width * width));
+        float halo = exp(-q.y * q.y / 0.09);
+        float core = pow(max(q.z, 0.0), 14.0);
+        float knots = smoothstep(0.18, 0.86, broad * 0.65 + filament * 0.35);
+        // Uneven, bifurcated extinction lanes break up the glow instead of a neon stripe.
+        float dustOffset = latitude + (folds - 0.5) * 0.065 + (filament - folds) * 0.045 + 0.022;
+        float dust = (1.0 - smoothstep(0.012, 0.050 + 0.024 * broad, abs(dustOffset)))
+          * (0.35 + 0.65 * smoothstep(0.26, 0.73, filament));
+        dust += (1.0 - smoothstep(0.008, 0.026, abs(latitude - 0.068 - (broad - 0.5) * 0.03)))
+          * smoothstep(0.40, 0.70, folds) * 0.3;
+        dust = clamp(dust, 0.0, 0.94);
+        vec3 nebula = mix(vec3(0.022, 0.065, 0.100), vec3(0.088, 0.048, 0.115), smoothstep(0.25, 0.75, folds));
+        vec3 light = nebula * band * (0.24 + 0.95 * knots);
+        light += vec3(0.17, 0.139, 0.094) * core * band * (0.25 + 0.75 * filament);
+        light *= 1.0 - 0.88 * dust;
+        light += vec3(0.005, 0.009, 0.019) * halo * (0.35 + 0.65 * broad);
+        vec3 stars = meiliStarLayer(d, plane, pixelWidth, 80.0, 0.0016, 17.0, 0.065);
+        if (uSkyDetail > 0.5) {
+          stars += meiliStarLayer(d, plane, pixelWidth, 160.0, 0.00085, 53.0, 0.055 + band * 0.10) * 0.58;
+        }
+        if (uSkyDetail > 1.5) {
+          stars += meiliStarLayer(d, plane, pixelWidth, 280.0, 0.0005, 97.0, 0.07 + band * 0.18) * 0.40;
+        }
+        return light + stars * (1.0 - 0.65 * dust * band);
+      }
+
       // Pixel-area attenuation prevents subpixel stars flickering in low-res reflections.
       float sparseStars(vec3 d, float pixelWidth) {
         float stars = 0.0;
@@ -95,6 +196,37 @@ export function createSky() {
         float h = d.y;
         vec2 plane = skyPlane(d);
         float pixelWidth = max(length(fwidth(d)), 0.00005);
+
+        // COMMON owns uMeili. Exit before any city/Anji weather or drifting cloud mass.
+        if (uMeili > 0.5) {
+          float dayWeight = clamp(uSkyDay, 0.0, 1.0);
+          float nightWeight = clamp(uSkyNight, 0.0, 1.0) * (1.0 - dayWeight);
+          vec3 col = mix(uFogColor, uSkyTop, smoothstep(-0.012, 0.60, h));
+          if (dayWeight > 0.001) {
+            vec3 sunDir = normalize(uSunDir);
+            float sunDist = length(d - sunDir);
+            float sunFacing = max(dot(d, sunDir), 0.0);
+            // Dry, high-altitude air: a small sun and restrained, localized scattering.
+            col += uSunColor * (0.022 * pow(sunFacing, 16.0) + 0.045 * exp(-sunDist * sunDist / 0.003)) * dayWeight;
+            float disc = celestialDisc(d, sunDir, 0.0047) * smoothstep(-0.003, 0.003, h);
+            col += uSunColor * disc * 0.85 * dayWeight;
+            vec2 cirrusUV = plane * vec2(0.55, 2.7) + vec2(0.24, 0.61);
+            float veil = texture2D(tNoise, cirrusUV).b;
+            float thinCloud = smoothstep(0.66, 0.86, veil) * (0.65 + 0.35 * texture2D(tNoise, cirrusUV * 2.1).a);
+            vec3 warmCloud = mix(vec3(0.56, 0.65, 0.75), vec3(1.0, 0.79, 0.52), pow(sunFacing, 3.0));
+            col = mix(col, warmCloud, thinCloud * 0.16 * dayWeight * smoothstep(0.05, 0.30, h));
+          }
+          if (nightWeight > 0.0) {
+            // Include the actual render target's angular pixel size (mirrors and low quality).
+            float meiliPixelWidth = max(pixelWidth, max(uPixelAngle, 0.00005));
+            col += meiliNightSky(d, plane, meiliPixelWidth) * nightWeight * smoothstep(0.015, 0.16, h);
+          }
+          float snowVeil = clamp(uSnow / 0.9, 0.0, 1.0) * 0.60;
+          col = mix(col, uFogColor * (0.8 + 0.25 * dayWeight), snowVeil);
+          gl_FragColor = vec4(lowerHaze(col, h, 0.65), 1.0);
+          return;
+        }
+
         float wisps = highWisps(plane);
 
         if (uDesert > 0.5) {

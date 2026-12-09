@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { CAR, CAN, DASHBOARD_ROBOT } from '../config.js';
+import { CAR, CAN, DASHBOARD_ROBOT, DASHBOARD_DOG, PASSENGER_DOG, PENDANT } from '../config.js';
 
 // 读入车模，转到车体局部坐标（车头朝 -Z，原点在轴距中心的地面），再按用途把零件分拣好：
 //   body      车身 + 内饰（车内场景用）
@@ -34,8 +34,8 @@ const OFFSET = [0, 0.301, -1.195];
 
 export async function loadCarModel() {
   const loader = new GLTFLoader();
-  const [gltf, can, robot] = await Promise.all(
-    [CAR.MODEL, CAN.MODEL, DASHBOARD_ROBOT.MODEL].map((f) => loader.loadAsync(import.meta.env.BASE_URL + f)),
+  const [gltf, can, robot, dog, pendant] = await Promise.all(
+    [CAR.MODEL, CAN.MODEL, DASHBOARD_ROBOT.MODEL, DASHBOARD_DOG.MODEL, PENDANT.MODEL].map((f) => loader.loadAsync(import.meta.env.BASE_URL + f)),
   );
   const root = gltf.scene;
   root.rotation.y = Math.PI;
@@ -63,7 +63,33 @@ export async function loadCarModel() {
   model.mirrors = mergePositions(mirrors);
   model.can = placeCan(can.scene);
   model.robot = robot.scene;
+  model.dog = placeDashboardDog(dog.scene);
+  model.passengerDog = createPassengerDog(model.dog);
+  model.pendant = pendant.scene;
   return model;
+}
+
+export function placeDashboardDog(scene) {
+  scene.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(scene);
+  const center = bounds.getCenter(new THREE.Vector3());
+  scene.position.sub(new THREE.Vector3(center.x, bounds.min.y, center.z));
+  const group = new THREE.Group();
+  group.name = 'dashboard-dog';
+  group.add(scene);
+  group.scale.setScalar(DASHBOARD_DOG.H / (bounds.max.y - bounds.min.y));
+  group.rotation.y = DASHBOARD_DOG.YAW;
+  group.position.set(...DASHBOARD_DOG.POS);
+  return group;
+}
+
+export function createPassengerDog(dashboardDog) {
+  const group = dashboardDog.clone();
+  group.name = 'passenger-dog';
+  group.scale.multiplyScalar(PASSENGER_DOG.H / DASHBOARD_DOG.H);
+  group.rotation.set(PASSENGER_DOG.PITCH, PASSENGER_DOG.YAW, 0);
+  group.position.set(...PASSENGER_DOG.POS);
+  return group;
 }
 
 // 饮料罐：缩放到真实大小，罐底中心落在杯托底面上，再转一下让商标朝着驾驶员

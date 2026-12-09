@@ -294,7 +294,7 @@ export class Pipeline {
     this._mark('mirror');
 
     // ---- 2. 路面倒影
-    if (G.uDesert.value < 0.5) {
+    if (G.uDesert.value < 0.5 && G.uMeili.value < 0.5) {
       this._updateReflectionCamera(camera);
       G.uReflPass.value = 1;
       r.setRenderTarget(this.rtRefl);

@@ -59,6 +59,13 @@ export function createRoad(placer) {
         return clamp((0.5 * max(w, aa) - abs(d)) / aa + 0.5, 0.0, 1.0) * min(1.0, w / aa);
       }
 
+      float shoulderNoise(vec2 p) {
+        vec2 cell = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash21(cell), hash21(cell + vec2(1.0, 0.0)), f.x),
+          mix(hash21(cell + vec2(0.0, 1.0)), hash21(cell + vec2(1.0)), f.x), f.y);
+      }
+
       // 雨点砸在水面上的同心涟漪
       vec2 ripples(vec2 p) {
         vec2 acc = vec2(0.0);
@@ -104,8 +111,8 @@ export function createRoad(placer) {
         float dash = smoothstep(0.0, az, fz) * (1.0 - smoothstep(0.4, 0.4 + az, fz));
         dash = mix(dash, 0.4, smoothstep(0.15, 0.5, az));
         float lanes = (lineMask(au - (EDGE_IN + LANE_W), 0.15, aaU) + lineMask(au - (EDGE_IN + 2.0 * LANE_W), 0.15, aaU)) * dash;
-        float center = uAnji * lineMask(u, 0.15, aaU);
-        if (uAnji > 0.5) {
+        float center = max(uAnji, uMeili) * lineMask(u, 0.15, aaU);
+        if (uAnji > 0.5 || uMeili > 0.5) {
           edge = lineMask(au - EDGE_OUT, 0.15, aaU);
           lanes = 0.0;
         }
@@ -122,6 +129,51 @@ export function createRoad(placer) {
           vec3 albedo = mix(asphalt, paint, clamp(mark + center, 0.0, 1.0));
           vec3 N = normalize(vec3((n1.r - 0.5) * 0.12, 1.0, (n1.g - 0.5) * 0.12));
           vec3 col = shadeSurface(albedo, N, V, P, 0.035, 12.0, mark * 0.08);
+          gl_FragColor = vec4(applyFog(col, P), 1.0);
+          return;
+        }
+
+        if (uMeili > 0.5) {
+          vec2 ground = vec2(u, P.z + uOriginZ);
+          vec4 wear = texture2D(tNoise, ground / vec2(5.0, 52.0) + 0.23);
+          vec2 aggregateUv = mat2(0.83, 0.56, -0.56, 0.83) * ground / 0.85 + wear.ba * 2.3;
+          vec4 aggregate = texture2D(tNoise, aggregateUv);
+          vec4 drift = texture2D(tNoise, ground / vec2(2.8, 21.0) + 0.71);
+          vec4 brokenSnow = texture2D(tNoise, ground / vec2(0.65, 2.4) + 0.41);
+          float detail = 1.0 - smoothstep(0.025, 0.1, length(fwidth(ground)));
+          float grit = (hash21(floor(ground * 48.0)) - 0.5) * detail;
+          float stones = smoothstep(0.48, 0.69, aggregate.a);
+          float pores = smoothstep(0.57, 0.77, aggregate.b);
+          float tireDistance = abs(abs(au - EDGE_OUT * 0.5) - 0.72);
+          float wheelWear = (1.0 - smoothstep(0.13, 0.42, tireDistance)) * (0.55 + wear.a * 0.45);
+          vec3 asphalt = vec3(0.086, 0.095, 0.104)
+            * (0.56 + 0.72 * aggregate.a) * (0.78 + 0.4 * wear.b);
+          asphalt += vec3(0.025, 0.024, 0.022) * stones;
+          asphalt *= 1.0 + grit * 0.48 - pores * 0.2 - wheelWear * 0.12;
+          vec3 paint = mix(vec3(0.72, 0.76, 0.8), vec3(0.9, 0.57, 0.1), center)
+            * (0.75 + 0.25 * aggregate.a);
+          vec3 albedo = mix(asphalt, paint, mark);
+
+          float broadSnow = shoulderNoise(vec2(sign(u) * 7.3, ground.y / 16.0));
+          float driftEdge = EDGE_OUT + 0.48 + (broadSnow - 0.5) * 1.45
+            + (drift.a - 0.5) * 0.7 + (brokenSnow.b - 0.5) * 0.42;
+          float snowField = au - driftEdge + (brokenSnow.a - 0.5) * 0.32;
+          float snowAA = max(aaU, aaZ * 0.12);
+          float snow = smoothstep(-snowAA, 0.22 + snowAA, snowField);
+          float crumbs = smoothstep(0.57, 0.72, brokenSnow.a)
+            * smoothstep(driftEdge - 0.65, driftEdge - 0.12, au);
+          snow = max(snow, crumbs * 0.74);
+          float dirtySnow = (1.0 - smoothstep(0.05, 0.65, snowField))
+            * (0.18 + 0.38 * brokenSnow.b);
+          vec3 snowColor = vec3(0.78, 0.86, 0.96) * (0.8 + 0.24 * drift.a + grit * 0.05);
+          snowColor = mix(snowColor, vec3(0.33, 0.37, 0.41), dirtySnow);
+          albedo = mix(albedo, snowColor, snow);
+          vec2 roadNormal = (aggregate.rg - 0.5) * (0.72 - wheelWear * 0.18);
+          vec2 snowNormal = (brokenSnow.rg - 0.5) * 0.22 + (drift.rg - 0.5) * 0.12;
+          vec2 bump = mix(roadNormal, snowNormal, snow) * (1.0 - mark * 0.35);
+          vec3 N = normalize(vec3(bump.x, 1.0, bump.y));
+          float gloss = mix(0.022 + wheelWear * 0.012, 0.006, snow);
+          vec3 col = shadeSurface(albedo, N, V, P, gloss, 14.0, mark * 0.12);
           gl_FragColor = vec4(applyFog(col, P), 1.0);
           return;
         }

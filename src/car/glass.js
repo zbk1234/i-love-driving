@@ -11,6 +11,46 @@ import { G } from '../core/globals.js';
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 // 电动车窗「各高度上次被密封条刮过的时刻」分成多少段记录（段与段之间线性插值）
 export const SEAL_N = 48;
+const SNOW_HISTORY_N = 16;
+
+function snowClockUniforms() {
+  const clock = new THREE.Vector2(-1, 0);
+  const falls = Array.from({ length: SNOW_HISTORY_N }, () => new THREE.Vector2(-1e4, -1e4));
+  let previousTime = null;
+  let previousSnow = 0;
+  let origin = 0;
+  let falling = false;
+  return {
+    uniforms: { uSnowClock: { value: clock }, uSnowFalls: { value: falls } },
+    update() {
+      const now = G.uTime.value;
+      const snow = G.uSnowTime.value;
+      if (now === previousTime && snow === previousSnow) return;
+      if (previousTime === null || now < previousTime || snow < previousSnow) {
+        origin = now - snow;
+        previousSnow = 0;
+        previousTime = now - snow;
+        falling = false;
+        clock.x = -1;
+        for (const interval of falls) interval.set(-1e4, -1e4);
+      }
+      const delta = Math.max(0, snow - previousSnow);
+      const elapsed = now - origin;
+      clock.y = elapsed;
+      if (delta > 0) {
+        // 保存实际降雪时段，停雪后仍用真实秒数融化、判断刮刷，不让旧雪重新出现。
+        if (!falling || delta < now - previousTime - 1e-4) {
+          for (let i = SNOW_HISTORY_N - 1; i > 0; i--) falls[i].copy(falls[i - 1]);
+          falls[0].set(Math.max(0, elapsed - delta), elapsed);
+        } else falls[0].y = elapsed;
+        clock.x = elapsed;
+      }
+      falling = delta > 0;
+      previousTime = now;
+      previousSnow = snow;
+    },
+  };
+}
 
 // 前挡曲面（对车模风挡的拟合）：玻璃坐标 (gx, gy) → 车体局部坐标
 export function glassPoint(gx, gy, out = new THREE.Vector3()) {
@@ -175,6 +215,12 @@ uniform vec2 uRes;
 uniform float uTime;
 uniform float uRain;
 uniform float uDesert;
+uniform float uMeili;
+uniform float uSnow;
+uniform float uSnowCover;
+uniform float uSnowTime;
+uniform vec2 uSnowClock;
+uniform vec2 uSnowFalls[${SNOW_HISTORY_N}];
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec4 uSlideA;     // 滑动水珠层 A：方向.xy、累计相位、权重
@@ -397,6 +443,129 @@ vec4 slideLayer(vec2 g, vec3 sl, float sgn, float since, float rain, float seed)
   return vec4(ex * offL.x + ey * offL.y, max(m, bm * 0.85), max(tm, m));
 }
 
+float snowEnvelope(float age, float life, float since) {
+  return smoothstep(0.0, 0.65, age) * (1.0 - smoothstep(life * 0.60, life, age))
+    * smoothstep(0.0, 0.12, since - age);
+}
+
+float snowBirth(float stamp, float life, float phase) {
+  return floor((stamp - phase) / life) * life + phase;
+}
+
+float snowEmitted(float birth) {
+  if (birth < 0.0 || uSnowTime <= 0.0) return 0.0;
+  for (int i = 0; i < ${SNOW_HISTORY_N}; i++) {
+    if (birth >= uSnowFalls[i].x && birth <= uSnowFalls[i].y) return 1.0;
+  }
+  return 0.0;
+}
+
+float snowSegment(vec2 p, vec2 a, vec2 b) {
+  vec2 v = b - a;
+  return length(p - a - v * clamp(dot(p - a, v) / dot(v, v), 0.0, 1.0));
+}
+
+float snowCrystal(vec2 p, float seed) {
+  float theta = atan(p.y, p.x) + seed * 6.2831853;
+  float arm = floor((theta + 0.5235988) / 1.0471976);
+  float angle = mod(theta + 0.5235988, 1.0471976) - 0.5235988;
+  vec2 q = length(p) * vec2(cos(angle), abs(sin(angle)));
+  float tip = 0.84 + 0.16 * hash11(arm + seed * 71.0);
+  float width = 0.035 + 0.027 * seed;
+  float d = snowSegment(q, vec2(0.0), vec2(tip, 0.0)) - width;
+  d = min(d, snowSegment(q, vec2(0.32, 0.0), vec2(0.58, 0.24)) - width * 0.72);
+  d = min(d, snowSegment(q, vec2(0.59, 0.0), vec2(0.81, 0.18)) - width * 0.58);
+  d = min(d, snowSegment(q, vec2(0.46, 0.13), vec2(0.49, 0.24)) - width * 0.45);
+  return min(d, length(p) - 0.17);
+}
+
+// 三个错向尺度；晶枝和湿雪团都是玻璃上的漫反射遮挡，不是雨珠透镜。
+vec4 snowLayer(vec2 g, vec2 cs, float cell, float life, float seed, float since, float edge, float clustered) {
+  vec2 q = vec2(cs.x * g.x - cs.y * g.y, cs.y * g.x + cs.x * g.y) / cell;
+  vec2 id = floor(q);
+  float footprint = length(fwidth(q));
+  float h = hash21(id + seed);
+  life *= 0.82 + 0.36 * h + 0.24 * edge;
+  float phase = hash21(id * 1.71 + seed) * life;
+  float birth = snowBirth(uSnowClock.x, life, phase);
+  float age = uSnowClock.y - birth;
+  float envelope = snowEnvelope(age, life, since);
+  if (envelope <= 0.0 || snowEmitted(birth) < 0.5) return vec4(0.0);
+  float event = floor((birth - phase) / life + 0.5);
+  vec2 rnd = hash22(id + event * 17.13 + seed);
+  vec2 shape = hash22(id * 1.37 + event * 5.1 + seed);
+  float cover = clamp(uSnowCover / 0.9, 0.0, 1.0);
+  float snow = clamp(uSnow / 0.9, 0.0, 1.0);
+  float density = 0.035 + 0.65 * cover + 0.12 * snow + 0.17 * edge * cover;
+  float keep = smoothstep(rnd.x - 0.09, rnd.x + 0.09, density);
+  float strength = keep * envelope * smoothstep(0.0, 0.10, cover + snow * 0.35);
+  if (strength <= 0.0) return vec4(0.0);
+  float settle = smoothstep(0.0, 2.8, age);
+  float radius = mix(0.13, 0.32, shape.x) * (0.55 + 0.53 * cover + 0.14 * edge * cover);
+  radius *= mix(0.48, 1.0, settle) * mix(0.40, 1.0, sqrt(envelope));
+  vec2 p = (fract(q) - 0.5 - (shape - 0.5) * 0.34) / max(radius, 0.001);
+  float angle = shape.y * 6.2831853;
+  p = mat2(cos(angle), -sin(angle), sin(angle), cos(angle)) * p;
+  float aa = min(0.3, footprint / max(radius, 0.001));
+  float theta = atan(p.y, p.x);
+  float lobes = 0.60 + 0.09 * sin(theta * 3.0 + h * 13.0) + 0.085 * sin(theta * 5.0 - h * 9.0);
+  lobes += 0.035 * sin(theta * 11.0 + shape.y * 17.0);
+  float clump = length(p * vec2(1.0, 0.87)) - lobes;
+  float crystal = snowCrystal(p, shape.x);
+  float wet = clustered * (0.55 + 0.45 * shape.y);
+  float distance = mix(crystal, min(crystal, clump), wet);
+  float feather = 0.025 + 0.06 * wet + aa;
+  float solid = 1.0 - smoothstep(-feather, feather, distance);
+  float halo = (1.0 - smoothstep(0.03, 0.17 + aa, distance)) * (1.0 - solid);
+  halo *= smoothstep(0.08, 0.65, age / life) * strength;
+  vec2 boundary = vec2(sin(theta * 3.0 + h * 31.0), cos(theta * 5.0 + h * 17.0));
+  return vec4(solid * strength * mix(0.93, 0.86, wet), halo, boundary * halo * 0.00010);
+}
+
+vec3 snowOnGlass(vec3 col, vec2 g, vec2 suv, float sealS) {
+  float since = sealS;
+  float ridge = 0.0;
+  if (uHasWipers > 0.5) {
+    vec3 b1, b2;
+    vec2 m1, m2;
+    float a1, a2;
+    float s1 = wipeSince(g, uWpA, uWpAng.xy, b1, m1, a1);
+    float s2 = wipeSince(g, uWpB, uWpAng.zw, b2, m2, a2);
+    since = min(sealS, min(s1, s2));
+    float t1, t2;
+    vec3 e1 = wipeEdge(g, uWpA, uWpAng.xy, t1);
+    vec3 e2 = wipeEdge(g, uWpB, uWpAng.zw, t2);
+    if (s2 < t1 || sealS < t1) e1 = vec3(0.0);
+    if (s1 < t2 || sealS < t2) e2 = vec3(0.0);
+    if (a1 > 0.5 && s2 < s1) b1 = vec3(0.0);
+    if (a2 > 0.5 && s1 < s2) b2 = vec3(0.0);
+    ridge = max(max(e1.z, e2.z), max(b1.z, b2.z) * 0.65);
+    ridge *= smoothstep(0.0, 0.08, sealS);
+  }
+  float margin = max(g.y, 0.0);
+  if (vWin > 0.5) margin = max(g.y - uSill.x - uSill.y * g.x, 0.0);
+  if (uHasWipers > 0.5) {
+    float width = mix(${GLASS.W0.toFixed(4)}, ${GLASS.W1.toFixed(4)}, clamp(g.y / ${GLASS.H.toFixed(4)}, 0.0, 1.0));
+    margin = min(min(g.y, ${GLASS.H.toFixed(4)} - g.y), width - abs(g.x));
+  }
+  float edge = 1.0 - smoothstep(0.012, 0.080, margin);
+  vec4 small = snowLayer(g, vec2(0.955, 0.296), 0.019, 32.0, 113.0, since, edge, 0.15);
+  vec4 medium = snowLayer(g + 0.37, vec2(0.454, 0.891), 0.043, 48.0, 137.0, since, edge, 0.45);
+  vec4 large = snowLayer(g + 0.71, vec2(-0.416, 0.909), 0.087, 67.0, 159.0, since, edge, 1.0);
+  float opacity = 1.0 - (1.0 - small.x) * (1.0 - medium.x) * (1.0 - large.x);
+  float slush = ridge * clamp(uSnowCover / 0.9, 0.0, 1.0) * 0.32;
+  opacity = min(0.94, max(opacity, slush));
+  float halo = min(1.0, small.y + medium.y + large.y);
+  vec2 boundary = (small.zw + medium.zw + large.zw) * vec2(uRes.y / uRes.x, 1.0);
+  vec3 water = texture2D(tScene, clamp(suv + boundary, vec2(0.001), vec2(0.999))).rgb;
+  col = mix(col, water, halo * 0.14 * (1.0 - opacity));
+  vec3 env = texture2D(tBlurA, suv).rgb;
+  vec3 light = uSkyAmb * vec3(1.65, 1.73, 1.88) + uSunColor * 0.12 + env * 0.17;
+  vec3 snowColor = min(light, vec3(1.3)) * vec3(0.91, 0.97, 1.0);
+  col = mix(col, snowColor, halo * 0.055 * (1.0 - opacity));
+  return mix(col, snowColor, opacity);
+}
+
 void main() {
   vec2 g = vG;
   vec2 suv = gl_FragCoord.xy / uRes;
@@ -410,7 +579,7 @@ void main() {
   }
 
   vec3 col;
-  if (uDesert > 0.5) {
+  if (uDesert > 0.5 || uMeili > 0.5) {
     vec2 grain = texture2D(tNoise, g * 3.5).rg - 0.5;
     vec2 refracted = clamp(suv + grain * 0.00045, vec2(0.001), vec2(0.999));
     col = texture2D(tScene, refracted).rgb;
@@ -422,6 +591,7 @@ void main() {
     col += uSunColor * glow * (0.055 + glint * 0.32);
     vec3 ghost = texture2D(tScene, clamp(refracted + vec2(0.0012, 0.002), vec2(0.001), vec2(0.999))).rgb;
     col += max(ghost - vec3(1.0), vec3(0.0)) * 0.025;
+    if (uMeili > 0.5 && (uSnow > 0.0001 || uSnowCover > 0.0001)) col = snowOnGlass(col, g, suv, sealS);
   } else {
   float since = sealS;
   vec3 bead = vec3(0.0);
@@ -569,7 +739,8 @@ void main() {
 
 export function createGlassMaterial({ wipers = false, tint = [0.86, 0.9, 0.88], lens = 0.1, wet = 1 } = {}) {
   const [wa, wb] = WIPERS;
-  return new THREE.ShaderMaterial({
+  const snowClock = snowClockUniforms();
+  const material = new THREE.ShaderMaterial({
     uniforms: {
       tScene: { value: null },
       tBlurA: { value: null },
@@ -579,6 +750,11 @@ export function createGlassMaterial({ wipers = false, tint = [0.86, 0.9, 0.88], 
       uTime: G.uTime,
       uRain: G.uRain,
       uDesert: G.uDesert,
+      uMeili: G.uMeili,
+      uSnow: G.uSnow,
+      uSnowCover: G.uSnowCover,
+      uSnowTime: G.uSnowTime,
+      ...snowClock.uniforms,
       uSunDir: G.uSunDir,
       uSunColor: G.uSunColor,
       uSlideA: { value: new THREE.Vector4(0, -1, 0, 1) },
@@ -625,4 +801,6 @@ export function createGlassMaterial({ wipers = false, tint = [0.86, 0.9, 0.88], 
     fragmentShader: FRAG,
     side: THREE.DoubleSide,
   });
+  material.onBeforeRender = snowClock.update;
+  return material;
 }

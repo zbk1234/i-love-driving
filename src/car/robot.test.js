@@ -23,6 +23,8 @@ function seededRandom() {
 test('robot keeps its GLB mounting foot proportions, hierarchy and black housing material', async () => {
   const robot = await loadRobot({ random: () => 0.5 });
   assert.deepEqual(robot.group.position.toArray(), DASHBOARD_ROBOT.POS);
+  assert.ok(Math.abs(robot.group.scale.x / 1.35 - 0.7) < 1e-12);
+  assert.deepEqual(robot.group.scale.toArray(), Array(3).fill(DASHBOARD_ROBOT.SCALE));
   const mount = robot.group.getObjectByName('mount');
   const head = robot.group.getObjectByName('head-assembly');
   assert.notEqual(mount.parent, head);
@@ -60,7 +62,8 @@ test('the spherical head remains slightly inset into its mounting foot at every 
       const bounds = new THREE.Box3().setFromObject(housing, true);
       const inset = top - bounds.min.y;
       assert.ok(Math.abs(inset - DASHBOARD_ROBOT.HEAD_INSET) < 0.00004, 'the sphere must remain embedded without a gap');
-      assert.ok(bounds.max.y - top > 0.164, 'only a small part of the sphere may enter the foot');
+      const diameter = 0.11 * DASHBOARD_ROBOT.HEAD_SCALE * DASHBOARD_ROBOT.SCALE;
+      assert.ok(Math.abs(bounds.max.y - top - (diameter - DASHBOARD_ROBOT.HEAD_INSET)) < 0.00004, 'only the configured inset may enter the foot');
     }
   }
 });

@@ -40,8 +40,19 @@ const ANJI_ROAD = {
   CURVE: [[44, 0.010, 0.6], [15, 0.022, 2.1]],
 };
 
+export const MEILI_SUN_DIR = Object.freeze([-0.85, 0.245, 0.467]);
+
+const MEILI_ROAD = {
+  ...ANJI_ROAD,
+  BARRIER_U: 5.25,
+  HALF_W: 5.6,
+  CRUISE_SPEED: 45,
+  MAX_CRUISE: 70,
+  CURVE: [[36, 0.003, 0.6], [12, 0.008, 2.1]],
+};
+
 export function setRoadScene(scene) {
-  Object.assign(ROAD, HIGHWAY, scene === 'anji' ? ANJI_ROAD : {});
+  Object.assign(ROAD, HIGHWAY, scene === 'anji' ? ANJI_ROAD : scene === 'meili' ? MEILI_ROAD : {});
 }
 
 export const laneCenter = (i) => ROAD.EDGE_IN + ROAD.LANE_W * (i + 0.5);
@@ -73,12 +84,39 @@ export const CAN = {
   YAW: -0.98,
 };
 
+export const PENDANT = {
+  MODEL: 'models/hulu.glb',
+  H: 0.12,
+  YAW: -0.6,
+  SETBACK: 0.08,
+  INSET: 0.044,
+  DAMPING: 1.7,
+  INERTIA_GAIN: 1.4,
+  SPEED_GAIN: 0.4,
+  RESPONSE: 0.035,
+  MAX_ANGLE: 0.7,
+};
+
 export const DASHBOARD_ROBOT = {
   MODEL: 'models/dashboard-robot.glb',
   POS: [0, 1.0, -0.755],
-  SCALE: 1.35,
+  SCALE: 0.945,
   HEAD_SCALE: 1.12,
   HEAD_INSET: 0.002,
+};
+
+export const DASHBOARD_DOG = {
+  MODEL: 'models/dogLeft.glb',
+  POS: [0.34, 0.995, -0.72],
+  H: 0.05,
+  YAW: -0.69,
+};
+
+export const PASSENGER_DOG = {
+  POS: [0.395, 0.572, -0.1],
+  H: 0.225,
+  PITCH: 0.25,
+  YAW: -Math.PI / 2,
 };
 
 // 前挡风玻璃曲面参数（玻璃坐标 gx 横向、gy 沿玻璃向上，单位米）。

@@ -17,6 +17,8 @@ uniform vec4 uRoadPh;
 uniform vec4 uRoadCurve;
 uniform vec4 uRoadSize;
 uniform float uAnji;
+uniform float uMeili;
+uniform float uSnow;
 uniform float uOriginZ;
 uniform vec3 uFogColor;
 uniform float uFogDensity;

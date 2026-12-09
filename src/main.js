@@ -14,9 +14,11 @@ import { createProps } from './world/props.js';
 import { createCity } from './world/city.js';
 import { createDesert } from './world/desert.js';
 import { createAnji } from './world/anji.js';
+import { createMeili } from './world/meili.js';
 import { createSky } from './world/sky.js';
 import { Traffic } from './world/traffic.js';
 import { createRain } from './world/rain.js';
+import { createSnow } from './world/snow.js';
 
 
 import { Vehicle } from './car/vehicle.js';
@@ -26,6 +28,7 @@ import { createExterior } from './car/exterior.js';
 import { Wipers, WIPER_LABELS } from './car/wipers.js';
 import { createDropSims, edgeFlow } from './car/dropsim.js';
 import { createMirrors } from './car/mirrors.js';
+import { createPendant } from './car/pendant.js';
 import { PowerWindow } from './car/window.js';
 import { WindshieldHud } from './car/hud.js';
 import { DrivingGuide } from './ui/driving-guide.js';
@@ -89,12 +92,15 @@ async function main() {
   let city = null;
   let desert = null;
   let anji = null;
+  let meili = null;
   const sky = createSky();
   world.add(sky);
   const traffic = new Traffic();
   world.add(traffic.group);
   const rain = createRain(Math.max(MAX_DROPS, Number(params.get('drops')) || 0));
   world.add(rain.mesh);
+  const snow = createSnow();
+  world.add(snow.mesh);
 
   const carGroup = new THREE.Group(); // 自车外部（车身、雨刮、外后视镜）
   carGroup.add(createExterior(model));
@@ -116,7 +122,8 @@ async function main() {
     /* 隐私模式下 localStorage 不可用，忽略 */
   }
   const mirrors = createMirrors(model);
-  cabin.group.add(mirrors.interior);
+  const pendant = createPendant(model.pendant, mirrors.list[0].glass);
+  cabin.group.add(mirrors.interior, pendant.group);
   carGroup.add(mirrors.exterior);
   const hemi = new THREE.HemisphereLight(0xffffff, 0x000000, 1);
   cabinScene.add(hemi);
@@ -147,19 +154,20 @@ async function main() {
   const pipeline = new Pipeline(renderer);
   if (params.has('prof')) pipeline.prof = {};
   const vehicle = new Vehicle();
-  const env = new Environment(params.get('t') || 'dusk', params.has('rain') ? clamp(Number(params.get('rain')), 0, 3) : 2);
+  const env = new Environment(params.get('t') || undefined, params.has('rain') ? clamp(Number(params.get('rain')), 0, 3) : 2);
   const input = new Input({ enabled: false });
   if (params.has('manual')) vehicle.setAuto(false);
   if (params.has('wiper')) wipers.mode = params.get('wiper');
   traffic.reset(vehicle);
   let qualityKey = 'low';
-  const sceneKeys = ['city', 'desert', 'anji'];
-  const sceneWipers = { city: wipers.mode, desert: 'off', anji: 'auto' };
+  const sceneKeys = ['city', 'desert', 'anji', 'meili'];
+  const sceneWipers = { city: wipers.mode, desert: 'off', anji: 'auto', meili: 'off' };
   function setDrivingScene(scene) {
     if (!sceneKeys.includes(scene)) return env.sceneName;
     const isDesert = scene === 'desert';
     const isAnji = scene === 'anji';
-    const roadChanged = isAnji !== env.isAnji;
+    const isMeili = scene === 'meili';
+    const roadChanged = isAnji !== env.isAnji || isMeili !== env.isMeili;
     sceneWipers[env.scene] = wipers.mode;
     setRoadScene(scene);
     setOrigin(roadState.originZ);
@@ -180,13 +188,22 @@ async function main() {
       anji.setQuality(qualityKey);
       world.add(anji.group);
     }
+    if (isMeili && !meili) {
+      meili = createMeili(placer);
+      meili.setQuality(qualityKey);
+      world.add(meili);
+    }
     env.setScene(scene);
+    camera.far = isMeili ? 12000 : 4000;
+    camera.updateProjectionMatrix();
     cityProps.visible = scene === 'city';
     if (city) city.group.visible = scene === 'city';
     if (desert) desert.group.visible = isDesert;
     if (anji) anji.group.visible = isAnji;
-    rain.mesh.visible = !isDesert;
-    wipers.mode = isDesert ? 'off' : sceneWipers[scene];
+    if (meili) meili.visible = isMeili;
+    rain.mesh.visible = !env.isDry;
+    snow.mesh.visible = isMeili;
+    wipers.mode = sceneWipers[scene];
     traffic.setScene(scene, vehicle);
     placer.update(vehicle.z);
     return env.sceneName;
@@ -234,6 +251,7 @@ async function main() {
     city?.setQuality(key);
     desert?.setQuality(key);
     anji?.setQuality(key);
+    meili?.setQuality(key);
     sky.material.uniforms.uSkyDetail.value = { low: 0, mid: 1, high: 2, ultra: 2 }[key];
     dynScale = 1;
     pipeline.configure({
@@ -241,6 +259,7 @@ async function main() {
       worldScale: Number(params.get('ws')) || quality.world,
     });
     rain.setCount(Number(params.get('drops')) || quality.drops);
+    snow.setCount({ low: 1600, mid: 3000, high: 4800, ultra: 6000 }[key]);
     dropSims.setResolution(params.has('sim') ? Number(params.get('sim')) || 0 : quality.sim);
     for (const l of lampLights) {
       l.castShadow = quality.shadow > 0;
@@ -277,9 +296,9 @@ async function main() {
     'A / D     转向（巡航时变道）',
     'F         自动巡航 开/关',
     'E         雨刮档位',
-    'R         城市雨量（安吉小雨；沙漠晴朗）',
-    'T         城市时间（安吉多云到阴天）',
-    'B         场景：雨夜城市 / 沙漠日落 / 安吉竹海',
+    'R         城市雨量 / 雪山雪量（晴朗、小雪、中雪、大雪）',
+    'T         城市时间 / 雪山日照金山与星河',
+    'B         场景：雨夜城市 / 沙漠日落 / 安吉竹海 / 梅里雪山',
     'L         远光灯',
     'V         主驾车窗 开/关',
     'Q         画质：低 / 中 / 高 / 极高',
@@ -344,7 +363,7 @@ async function main() {
         toast(`雨刮：${WIPER_LABELS[wipers.cycleMode()]}`);
         break;
       case 'KeyR':
-        toast(`雨量：${env.cycleRain()}`);
+        toast(`${env.isMeili ? '雪量' : '雨量'}：${env.cycleRain()}`);
         break;
       case 'KeyT':
         toast(`时间：${env.cycleTime()}`);
@@ -480,6 +499,7 @@ async function main() {
     time += dt;
     G.uTime.value = time;
     env.update(dt);
+    const speedBefore = vehicle.speed;
     vehicle.update(dt, input, traffic);
 
     // ---- 浮动原点：每开出 2.4 公里把所有东西往回挪一次
@@ -492,6 +512,7 @@ async function main() {
     placer.update(vehicle.z);
     if (env.isDesert) desert.update(dt, vehicle, time);
     else if (env.isAnji) anji.update(dt, vehicle, time);
+    else if (env.isMeili) meili.update(dt, vehicle, time);
     else city.update(dt, vehicle, time);
 
     // ---- 伸缩缝：前轴压过时车身一抖
@@ -550,14 +571,15 @@ async function main() {
 
     // ---- 雨丝：带一点阵风
     wind.set(1.6 + Math.sin(time * 0.31) * 1.1, 0, 0.9 + Math.sin(time * 0.23 + 2.0) * 0.8);
-    if (!env.isDesert) rain.update(dt, carPos, carFwd, carVel, wind, clamp(env.rain * 1.1, 0, 1));
+    if (!env.isDry) rain.update(dt, carPos, carFwd, carVel, wind, clamp(env.rain * 1.1, 0, 1));
+    if (env.isMeili) snow.update(dt, carPos, carFwd, carVel, wind, env.snow);
 
     // ---- 雨刮与车窗水珠的流动
-    wipers.update(time, env.rain);
+    wipers.update(time, env.isMeili ? env.snow : env.rain);
     wipers.applyTo(cabin.glass.front);
     const v = vehicle.speed;
     driverWin.update(dt, time);
-    if (!env.isDesert) dropSims.update(dt, env.rain, v, wipers);
+    if (!env.isDry) dropSims.update(dt, env.rain, v, wipers);
     cabin.glass.front.uniforms.uEdgeFlow.value = edgeFlow(v);
     // 前挡：低速时水珠往下淌，超过约 30km/h 被气流顶着往上爬
     const rateF = clamp(0.25 - v * 0.03, -0.9, 0.25);
@@ -585,7 +607,7 @@ async function main() {
     const S = ROAD.LAMP_S;
     const ks = [Math.ceil(vehicle.z / S), Math.floor(vehicle.z / S)];
     lampLights.forEach((l, i) => {
-      if (env.isDesert) {
+      if (env.isDry) {
         l.color.copy(G.uSunColor.value);
         l.intensity = Math.PI * (i === 0 ? 0.85 : 1.15);
         l.target.position.set(carPos.x, carPos.y + 1.1, carPos.z);
@@ -606,6 +628,7 @@ async function main() {
     });
     for (const sc of cabin.screens) sc.material.color.setScalar(env.cur.screens * sc.gain);
     cabin.robot.update(dt, env.cur.screens);
+    pendant.update(dt, { accel: dt > 0 ? (vehicle.speed - speedBefore) / dt : 0, latAcc: vehicle.latAcc, speed: vehicle.speed }, carQuat);
     // HUD 和仪表屏一样跟着昼夜调亮度：白天要亮很多才压得住外景；角色的视线跟着鼠标
     hud.update(dt, 0.55 * env.cur.screens, input.look, camera, cabin.group.matrixWorld);
 
@@ -656,7 +679,7 @@ async function main() {
       rain: env.rain,
       blinker: vehicle.blinker,
       blinkOn,
-      temp: env.isDesert ? 31 : 16,
+      temp: env.isDesert ? 31 : env.isMeili ? -8 - Math.round(env.cur.skyNight * 6) : 16,
       // 仪表的车道感应、电量续航用
       z: vehicle.z,
       u: vehicle.u,
@@ -686,7 +709,7 @@ async function main() {
   }
 
   function render() {
-    if (!env.isDesert) dropSims.render();
+    if (!env.isDry) dropSims.render();
     pipeline.render({
       world,
       cabin: cabinScene,
@@ -761,7 +784,7 @@ async function main() {
     }
   }
 
-  Object.assign(debug, { renderer, world, cabinScene, camera, vehicle, traffic, env, wipers, pipeline, audio, G, simulate, render, setQuality, dropSims, driverWin, hud, setDrivingScene });
+  Object.assign(debug, { renderer, world, cabinScene, camera, vehicle, traffic, env, wipers, pipeline, audio, G, simulate, render, setQuality, dropSims, driverWin, hud, snow, setDrivingScene });
   preview();
   return { start, preview };
 }
