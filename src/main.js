@@ -28,6 +28,7 @@ import { createDropSims, edgeFlow } from './car/dropsim.js';
 import { createMirrors } from './car/mirrors.js';
 import { PowerWindow } from './car/window.js';
 import { WindshieldHud } from './car/hud.js';
+import { DrivingGuide } from './ui/driving-guide.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -287,8 +288,19 @@ async function main() {
     'PgUp/PgDn 座椅升 / 降',
     'P         音乐播放 / 暂停（开局 N 秒后自动播放内置曲目）',
     'N / [ ]   下一首 / 音乐音量，O 或拖进窗口添加更多',
+    'C         操作指引线 显示/隐藏',
     'M         静音      H  关闭帮助',
   ].join('\n');
+  const guide = new DrivingGuide(model, hud.center);
+  function toggleGuide() {
+    if (!started) return;
+    helpEl.hidden = true;
+    guide.show(!guide.visible);
+  }
+  guide.toggleButton.addEventListener('click', () => {
+    toggleGuide();
+    canvas.focus();
+  });
 
   // ------------------------------------------------------------------ 车载音响
   const stereo = new CarStereo(audio);
@@ -365,8 +377,12 @@ async function main() {
         audio.setMuted(!audio.muted);
         toast(audio.muted ? '已静音' : '声音：开');
         break;
+      case 'KeyC':
+        toggleGuide();
+        break;
       case 'KeyH':
         helpEl.hidden = !helpEl.hidden;
+        if (!helpEl.hidden) guide.show(false);
         break;
       case 'KeyO':
         stereo.open();
@@ -421,9 +437,11 @@ async function main() {
     $('intro').inert = true;
     $('intro').setAttribute('aria-busy', 'false');
     canvas.focus();
+    guide.start();
+    guide.update(camera, carMatrix);
     last = performance.now();
     requestAnimationFrame(frame);
-    setTimeout(() => toast('自动巡航中 · B 切换场景 · A/D 变道 · F 接管 · H 帮助', 3600), 1400);
+    setTimeout(() => toast('自动巡航中 · A/D 变道 · F 接管 · C 操作指引 · H 全部帮助', 3600), 1400);
     // 开车 2 秒后自动放第一首；列表为空或这期间已经按过 P 就不动
     setTimeout(() => {
       if (stereo.index < 0 && stereo.tracks.length) stereo.play(0);
@@ -702,6 +720,7 @@ async function main() {
     const dt = Math.min(raw, 0.05);
     if (!debug.paused) simulate(dt);
     render();
+    guide.update(camera, carMatrix);
 
     // 动态分辨率：掉到约 50 帧以下就降一档；稳稳跑满一阵子后再试着升回去
     if (!fixedScale && quality.dynamic && !debug.paused) {
