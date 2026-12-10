@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CAR, DASHBOARD_DOG, DASHBOARD_ROBOT, PASSENGER_DOG } from '../config.js';
-import { placeDashboardDog, createPassengerDog } from './model.js';
+import { placeDashboardDog, createPassengerDog, createPassengerDogBreathing } from './model.js';
 import { createCabin } from './cabin.js';
 
 function assertPlacement(group) {
@@ -96,6 +96,74 @@ test('passenger dog shares the dashboard asset at realistic size and faces the d
   cabin.updateMatrixWorld(true);
   const expected = cabin.localToWorld(new THREE.Vector3(...PASSENGER_DOG.POS));
   assert.ok(passenger.getWorldPosition(new THREE.Vector3()).distanceTo(expected) < 1e-10);
+});
+
+test('passenger dog breathes gently from its base without moving the dashboard dog', async () => {
+  const dashboard = placeDashboardDog(await loadDog());
+  dashboard.updateMatrix();
+  const dashboardTransform = dashboard.matrix.clone();
+  const passenger = createPassengerDog(dashboard);
+  const restScale = passenger.scale.clone();
+  const position = passenger.position.clone();
+  const rotation = passenger.quaternion.clone();
+  const breathing = createPassengerDogBreathing(passenger);
+  assert.equal(breathing.group, passenger);
+  breathing.update(0);
+  assert.deepEqual(passenger.scale.toArray(), restScale.toArray());
+  breathing.update(1.4);
+  assert.ok(Math.abs(passenger.scale.y / restScale.y - 1.025) < 1e-12);
+  assert.ok(Math.abs(passenger.scale.z / restScale.z - 1.012) < 1e-12);
+  const normalized = passenger.clone();
+  normalized.position.set(0, 0, 0);
+  normalized.rotation.set(0, 0, 0);
+  const bounds = new THREE.Box3().setFromObject(normalized, true);
+  assert.ok(Math.abs(bounds.min.y) < 1e-7);
+  assert.ok(Math.abs(bounds.max.y - PASSENGER_DOG.H * 1.025) < 1e-7);
+  breathing.update(1);
+  assert.ok(Math.abs(passenger.scale.y / restScale.y - 1.0125) < 1e-12);
+  breathing.update(1);
+  assert.ok(passenger.scale.distanceTo(restScale) < 1e-12);
+  breathing.update(0.2);
+  assert.ok(passenger.scale.distanceTo(restScale) < 1e-12);
+  breathing.update(0.2);
+  assert.ok(passenger.scale.distanceTo(restScale) < 1e-12);
+  breathing.update(1.4);
+  assert.ok(Math.abs(passenger.scale.y / restScale.y - 1.025) < 1e-12);
+  assert.equal(passenger.scale.x, restScale.x);
+  assert.deepEqual(passenger.position.toArray(), position.toArray());
+  assert.deepEqual(passenger.quaternion.toArray(), rotation.toArray());
+  dashboard.updateMatrix();
+  assert.deepEqual(dashboard.matrix.elements, dashboardTransform.elements);
+});
+
+test('passenger dog breathing is bounded and independent of frame rate', () => {
+  const coarse = new THREE.Group();
+  coarse.scale.set(0.4, 0.45, 0.5);
+  const fine = coarse.clone();
+  const coarseBreathing = createPassengerDogBreathing(coarse);
+  const fineBreathing = createPassengerDogBreathing(fine);
+  coarseBreathing.update(16.12);
+  for (let i = 0; i < 1200; i++) {
+    fineBreathing.update(16.12 / 1200);
+    assert.ok(fine.scale.y >= 0.45 && fine.scale.y <= 0.45 * 1.025);
+    assert.ok(fine.scale.z >= 0.5 && fine.scale.z <= 0.5 * 1.012);
+    assert.equal(fine.scale.x, 0.4);
+  }
+  assert.ok(coarse.scale.distanceTo(fine.scale) < 1e-12);
+  const heldScale = fine.scale.clone();
+  fineBreathing.update(0);
+  assert.deepEqual(fine.scale.toArray(), heldScale.toArray());
+});
+
+test('passenger dog stays still when reduced motion is requested', () => {
+  const group = new THREE.Group();
+  group.scale.setScalar(0.45);
+  const restScale = group.scale.clone();
+  const breathing = createPassengerDogBreathing(group, { reducedMotion: true });
+  for (const dt of [0, 0.7, 0.7, 2.4, 100]) {
+    breathing.update(dt);
+    assert.deepEqual(group.scale.toArray(), restScale.toArray());
+  }
 });
 
 test('dashboard dog placement normalizes an offset model and follows its cabin parent', () => {

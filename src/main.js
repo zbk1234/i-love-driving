@@ -628,6 +628,7 @@ async function main() {
     });
     for (const sc of cabin.screens) sc.material.color.setScalar(env.cur.screens * sc.gain);
     cabin.robot.update(dt, env.cur.screens);
+    cabin.passengerDog.update(dt);
     pendant.update(dt, { accel: dt > 0 ? (vehicle.speed - speedBefore) / dt : 0, latAcc: vehicle.latAcc, speed: vehicle.speed }, carQuat);
     // HUD 和仪表屏一样跟着昼夜调亮度：白天要亮很多才压得住外景；角色的视线跟着鼠标
     hud.update(dt, 0.55 * env.cur.screens, input.look, camera, cabin.group.matrixWorld);

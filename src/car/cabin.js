@@ -4,6 +4,7 @@ import { G } from '../core/globals.js';
 import { createGlassGeometries, createGlassMaterial, applyGlassCaustics } from './glass.js';
 import { Cluster, CenterScreen } from './cluster.js';
 import { createDashboardRobot } from './robot.js';
+import { createPassengerDogBreathing } from './model.js';
 
 // 驾驶舱（左舵）：车身和内饰来自车模，这里负责换材质、接上会动的部分——
 // 方向盘、仪表和屏幕（实时画的贴图）、车窗（雨滴着色器）。
@@ -129,9 +130,9 @@ export function createCabin(model) {
     group.add(can);
   }
 
-  const robot = createDashboardRobot(model.robot, {
-    reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  });
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const robot = createDashboardRobot(model.robot, { reducedMotion });
+  const passengerDog = createPassengerDogBreathing(model.passengerDog, { reducedMotion });
   group.add(robot.group);
   for (const dog of [model.dog, model.passengerDog]) {
     dog.traverse((o) => {
@@ -198,5 +199,5 @@ export function createCabin(model) {
   skyFill.target.position.set(0, 1.0, 0);
   group.add(skyFill, skyFill.target);
 
-  return { group, wheel, robot, cluster, screen, screens, glass, caustics, winDown: glassGeo.left.userData.down, matBg, clusterGlow, skyFill };
+  return { group, wheel, robot, passengerDog, cluster, screen, screens, glass, caustics, winDown: glassGeo.left.userData.down, matBg, clusterGlow, skyFill };
 }

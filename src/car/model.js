@@ -92,6 +92,23 @@ export function createPassengerDog(dashboardDog) {
   return group;
 }
 
+export function createPassengerDogBreathing(group, { reducedMotion = false } = {}) {
+  const restScale = group.scale.clone();
+  let time = 0;
+
+  function update(dt) {
+    if (reducedMotion || dt <= 0) return;
+    time = (time + dt) % 3.8;
+    let breath = 0;
+    if (time < 1.4) breath = THREE.MathUtils.smootherstep(time, 0, 1.4);
+    else if (time < 3.4) breath = 1 - THREE.MathUtils.smootherstep(time, 1.4, 3.4);
+    group.scale.y = restScale.y * (1 + breath * 0.025);
+    group.scale.z = restScale.z * (1 + breath * 0.012);
+  }
+
+  return { group, update };
+}
+
 // 饮料罐：缩放到真实大小，罐底中心落在杯托底面上，再转一下让商标朝着驾驶员
 function placeCan(scene) {
   let mesh = null;
