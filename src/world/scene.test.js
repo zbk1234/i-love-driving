@@ -52,7 +52,7 @@ test('Meili road profile, vehicle placement and clear-weather traffic survive sc
       assert.ok(Math.abs(roadX(1201) - x) < 1e-10);
       setOrigin(0);
     }
-    for (const c of [...traffic.citySame, ...traffic.cityOpp, ...traffic.desertSame, ...traffic.desertOpp]) {
+    for (const c of [...traffic.citySame, ...traffic.cityOpp, ...traffic.desertSame, ...traffic.desertOpp, ...traffic.anjiSame, ...traffic.anjiOpp]) {
       if (!traffic.same.includes(c) && !traffic.opp.includes(c)) assert.equal(c.mesh.visible, false);
     }
   }
@@ -62,6 +62,11 @@ test('Meili road profile, vehicle placement and clear-weather traffic survive sc
     if (object.geometry) geometries.add(object.geometry);
     if (object.material) materials.add(object.material);
   });
+  geometries.add(traffic._emptyGeometry);
+  for (const { high, low } of traffic._geometryCache.values()) {
+    geometries.add(high);
+    geometries.add(low);
+  }
   geometries.forEach((g) => g.dispose());
   materials.forEach((m) => m.dispose());
 });

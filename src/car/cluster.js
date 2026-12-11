@@ -73,7 +73,10 @@ const PAL = {
 };
 const OWN = { len: CAR.LEN, wid: CAR.WID, top: 1.5 };
 // 小车车身上半截（车舱）沿车长的范围 [后端, 前端]：相对车身中心、按车长的比例
-const CABIN = { sedan: [-0.3, 0.12], suv: [-0.4, 0.12], van: [-0.46, 0.26], own: [-0.4, 0.12] };
+const CABIN = {
+  sedan: [-0.3, 0.12], suv: [-0.4, 0.12], van: [-0.46, 0.26], own: [-0.4, 0.12],
+  hatchback: [-0.42, 0.12], wagon: [-0.42, 0.12], coupe: [-0.28, 0.08], pickup: [-0.04, 0.22],
+};
 
 // 转向灯箭头：x 是箭杆根部，dir = -1 朝左 / +1 朝右
 function arrow(ctx, x, y, dir) {

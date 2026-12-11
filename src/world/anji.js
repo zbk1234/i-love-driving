@@ -2,16 +2,16 @@ import * as THREE from 'three';
 import { GeoBuilder, V3 } from './geo.js';
 import { worldMaterial, instancedGeo, PLACE_STRIP, PLACE_INSTANCED } from './materials.js';
 import { roadState } from '../core/roadmath.js';
-import { ANJI_CHUNK, ANJI_COLUMNS, ANJI_ROW_STEP, ANJI_BAMBOO_VARIANTS, anjiHeight, anjiHabitat, anjiPopulation } from './anji-terrain.js';
+import { ANJI_CHUNK, ANJI_COLUMNS, ANJI_ROW_STEP, ANJI_BAMBOO_VARIANTS, ANJI_TREE_VARIANTS, anjiHeight, anjiHabitat, anjiPopulation } from './anji-terrain.js';
 
 const TAU = Math.PI * 2;
 const BAMBOO_FORMS = [
-  [9.8, 0.46, 0.046, 0.35, 0.30, 0.75],
-  [12.4, 0.52, 0.065, 0.60, 0.36, 0.95],
-  [15.8, 0.60, 0.082, 0.85, 0.43, 1.10],
-  [17.1, 0.65, 0.096, 1.30, 0.42, 1.15],
-  [14.2, 0.57, 0.071, 1.85, 0.47, 0.95],
-  [16.5, 0.62, 0.087, 0.80, 0.35, 1.05],
+  [9.8, 0.46, 0.046, 0.45, 0.26, 0.90],
+  [12.4, 0.52, 0.065, 0.85, 0.34, 1.05],
+  [15.8, 0.60, 0.082, 1.05, 0.42, 1.10],
+  [17.1, 0.65, 0.096, 1.55, 0.48, 1.12],
+  [14.2, 0.57, 0.071, 1.90, 0.30, 1.00],
+  [16.5, 0.62, 0.087, 0.70, 0.38, 1.08],
 ];
 const NOISE = `
   float anjiNoise(vec2 p) {
@@ -55,10 +55,11 @@ const ROCK_MATERIAL = `
 const FOLIAGE_SURFACE = `
   float part = fract(vData);
   if (part > 0.8) {
-    vec4 leaves = texture2D(tAnjiLeaves, vUv);
-    if (leaves.a < 0.3) discard;
+    vec4 leaves = part > 0.9 ? texture2D(tAnjiCanopy, vUv) : texture2D(tAnjiLeaves, vUv);
+    if (leaves.a < 0.38) discard;
     albedo *= leaves.rgb;
-    gloss = 0.08;
+    albedo *= 0.82 + 0.18 * smoothstep(-0.2, 0.8, N.y);
+    gloss = 0.055;
     shin = 30.0;
   } else if (part > 0.6) {
     float midrib = 1.0 - smoothstep(0.015, 0.065 + fwidth(vUv.x), abs(vUv.x - 0.5));
@@ -137,7 +138,7 @@ function leafSprayTexture() {
     ctx.moveTo(ox + 14, oy + 128);
     ctx.quadraticCurveTo(ox + 240, oy + 128 + curve, ox + 490, oy + 132);
     ctx.stroke();
-    const count = 15 + spray * 2;
+    const count = 24 + spray * 3;
     for (let i = 0; i < count; i++) {
       const t = (i + 0.5) / count;
       const x = 30 + t * 385;
@@ -167,6 +168,87 @@ function leafSprayTexture() {
   return texture;
 }
 
+function canopyTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  for (let cell = 0; cell < 4; cell++) {
+    const rng = random(23567 + cell * 1973);
+    const ox = (cell % 2) * 512, oy = Math.floor(cell / 2) * 512;
+    const bamboo = cell < 2;
+    const lobes = Array.from({ length: bamboo ? 17 : 11 }, (_, i) => {
+      const t = i / (bamboo ? 16 : 10);
+      const angle = i * 2.39996 + rng() * 0.7;
+      return bamboo
+        ? [256 + Math.sin(angle) * (35 + 120 * Math.sin(t * Math.PI)), 38 + t * 414, 30 + 42 * Math.sin(t * Math.PI), 14 + rng() * 16]
+        : [256 + Math.cos(angle) * (60 + rng() * 65), 256 + Math.sin(angle) * (55 + rng() * 80), 50 + rng() * 43, 40 + rng() * 36];
+    });
+    for (const [cx, cy, rx, ry] of lobes) {
+      for (let leaf = 0; leaf < (bamboo ? 115 : 180); leaf++) {
+        const angle = rng() * TAU, radius = Math.sqrt(rng());
+        const x = cx + Math.cos(angle) * rx * radius;
+        const y = cy + Math.sin(angle) * ry * radius;
+        const shade = Math.floor(145 + rng() * 105);
+        ctx.fillStyle = `rgb(${shade - 8},${shade},${shade - 25})`;
+        ctx.beginPath();
+        ctx.ellipse(ox + x, oy + y, bamboo ? 8 + rng() * 8 : 4 + rng() * 6,
+          bamboo ? 1.4 + rng() * 1.3 : 2.5 + rng() * 3, angle * 0.45 - 0.7, 0, TAU);
+        ctx.fill();
+      }
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.anisotropy = 4;
+  return texture;
+}
+
+function treeGeometry(detail) {
+  const b = new GeoBuilder();
+  for (let tree = 0; tree < ANJI_TREE_VARIANTS; tree++) {
+    const rng = random(33703 + tree * 1699);
+    const height = [12.8, 17.4, 10.6][tree];
+    const spread = [2.6, 2.9, 3.1][tree];
+    const lean = V3((rng() - 0.5) * 1.4, 0, (rng() - 0.5) * 1.2);
+    const stem = (t) => lean.clone().multiplyScalar(t * t).add(V3(0, height * t, 0));
+    const segments = detail === 0 ? 5 : 3;
+    b.data(tree + 0.42).color(0.115, 0.135, 0.082);
+    for (let i = 0; i < segments; i++) {
+      const t = i / segments * 0.82, next = (i + 1) / segments * 0.82;
+      b.cyl(stem(t), stem(next), 0.17 * (1 - t) + 0.015, 0.17 * (1 - next) + 0.015,
+        detail === 0 ? 6 : 3, i === 0);
+    }
+    for (let branch = 0; branch < 11; branch++) {
+      const angle = branch * 2.39996 + rng() * 0.85;
+      const t = 0.48 + branch / 11 * 0.43;
+      const reach = spread * Math.sqrt(Math.max(0.1, 1 - ((t - 0.62) / 0.44) ** 2)) * (0.55 + rng() * 0.45);
+      const center = stem(t).add(V3(Math.cos(angle) * reach, (rng() - 0.5) * 0.9, Math.sin(angle) * reach));
+      if (detail === 0) {
+        b.data(tree + 0.42).color(0.13, 0.15, 0.09);
+        const root = stem(t - 0.18);
+        const elbow = root.clone().lerp(center, 0.62).add(V3(0, 0.18, 0));
+        b.cyl(root, elbow, 0.055, 0.022, 4);
+        b.cyl(elbow, center, 0.022, 0.007, 3);
+      }
+      const width = 1.3 + rng() * 0.5;
+      const lift = 1.35 + rng() * 0.6;
+      const color = 0.8 + rng() * 0.4;
+      if (detail === 2 && branch % 3 !== 0 && branch !== 10) continue;
+      b.data(tree + 0.95).color(0.095 * color, (0.23 + tree * 0.018) * color, 0.054 * color);
+      const x = (branch % 2) * 0.5;
+      const uv = [[x, 0], [x + 0.5, 0], [x + 0.5, 0.5], [x, 0.5]];
+      for (let plane = 0; plane < (detail === 0 ? 3 : 2); plane++) {
+        const rotation = angle + plane * Math.PI / 2;
+        const side = V3(Math.cos(rotation), 0, Math.sin(rotation)).multiplyScalar(width * (detail === 2 ? 1.15 : 1));
+        const up = plane === 2 ? V3(-Math.sin(rotation) * lift, lift * 0.28, Math.cos(rotation) * lift)
+          : V3(Math.sin(rotation) * lift * 0.18, lift, -Math.cos(rotation) * lift * 0.18);
+        b.quad(center.clone().sub(side).sub(up), center.clone().add(side).sub(up),
+          center.clone().add(side).add(up), center.clone().sub(side).add(up), uv);
+      }
+    }
+  }
+  return b.build();
+}
+
 function bambooGeometry(detail, plants) {
   const b = new GeoBuilder();
   for (let plant = 0; plant < plants; plant++) {
@@ -179,18 +261,31 @@ function bambooGeometry(detail, plants) {
       Math.sin(lean) * bend * t * t + Math.sin(t * 4.0) * 0.09);
     const girth = (t) => radius * (1 - 0.85 * t ** 1.5);
     const segments = detail === 0 ? internodes : detail === 1 ? 7 : 4;
-    const sides = detail === 0 ? 8 : detail === 1 ? 5 : 3;
+    const sides = detail === 0 ? 6 : detail === 1 ? 4 : 3;
     const age = plant / (plants - 1);
     for (let i = 0; i < segments; i++) {
       const t = i / segments, t1 = (i + 1) / segments;
       b.data(plant).color(0.17 + age * 0.09 + t * 0.035, 0.29 + age * 0.065, 0.075 + age * 0.055);
       b.cyl(stem(t), stem(t1), girth(t), girth(t1), sides, i === 0, i === segments - 1);
-      if (detail === 0 && i > 0) {
+      if (detail === 0 && i > 0 && height * t < 3.5) {
         b.data(plant + 0.22).color(0.34, 0.40, 0.19);
         b.cyl(stem(t - 0.001), stem(t + 0.001), girth(t) * 1.13, girth(t) * 1.10, sides);
       }
     }
     const firstNode = Math.ceil(crown * internodes);
+    if (detail === 3) {
+      const base = stem(firstNode / internodes);
+      const top = stem(1);
+      const x = (plant % 2) * 0.5;
+      b.data(plant + 0.95).color(0.15 + age * 0.025, 0.32 + age * 0.025, 0.065);
+      for (let plane = 0; plane < 3; plane++) {
+        const angle = lean + plane * Math.PI / 3;
+        const wing = V3(Math.cos(angle), 0, Math.sin(angle)).multiplyScalar(2.9 * spread);
+        b.quad(base.clone().sub(wing), base.clone().add(wing), top.clone().add(wing), top.clone().sub(wing),
+          [[x, 0.5], [x + 0.5, 0.5], [x + 0.5, 1], [x, 1]]);
+      }
+      continue;
+    }
     const branches = Math.min(13, internodes - firstNode - 1);
     for (let branch = 0; branch < branches; branch++) {
       // Per-branch seeds keep the crown identical across geometry LODs.
@@ -213,7 +308,6 @@ function bambooGeometry(detail, plants) {
           0.019 * (1 - k / steps) + 0.002, 0.019 * (1 - (k + 1) / steps) + 0.002, 3);
       }
       for (let twig = 0; twig < 3; twig++) {
-        if (detail === 3 && twig === 1) continue;
         const leafRandom = random(41351 + plant * 619 + branch * 43 + twig * 2917);
         const root = branchPoint(0.36 + twig * 0.27);
         const sign = twig % 2 ? -1 : 1;
@@ -235,18 +329,13 @@ function bambooGeometry(detail, plants) {
         const atlas = (plant + branch + twig) % 4;
         const x = (atlas % 2) * 0.5, y = Math.floor(atlas / 2) * 0.5;
         b.data(plant + 0.87).color(0.16 + leafRandom() * 0.055, 0.32 + leafRandom() * 0.10, 0.064 + age * 0.025);
-        if (detail === 3) {
-          b.quad(sprayRoot.clone().sub(wing), sprayTip.clone().sub(wing), sprayTip.clone().add(wing),
-            sprayRoot.clone().add(wing), [[x, y], [x + 0.5, y], [x + 0.5, y + 0.5], [x, y + 0.5]]);
-        } else {
-          b.quad(sprayRoot.clone().sub(wing), sprayMid.clone().sub(wing), sprayMid.clone().add(wing),
-            sprayRoot.clone().add(wing), [[x, y], [x + 0.26, y], [x + 0.26, y + 0.5], [x, y + 0.5]]);
-          b.quad(sprayMid.clone().sub(wing), sprayTip.clone().sub(wing), sprayTip.clone().add(wing),
-            sprayMid.clone().add(wing), [[x + 0.26, y], [x + 0.5, y], [x + 0.5, y + 0.5], [x + 0.26, y + 0.5]]);
-        }
+        b.quad(sprayRoot.clone().sub(wing), sprayMid.clone().sub(wing), sprayMid.clone().add(wing),
+          sprayRoot.clone().add(wing), [[x, y], [x + 0.26, y], [x + 0.26, y + 0.5], [x, y + 0.5]]);
+        b.quad(sprayMid.clone().sub(wing), sprayTip.clone().sub(wing), sprayTip.clone().add(wing),
+          sprayMid.clone().add(wing), [[x + 0.26, y], [x + 0.5, y], [x + 0.5, y + 0.5], [x + 0.26, y + 0.5]]);
         if (detail !== 0) continue;
-        for (let leaf = 0; leaf < 5; leaf++) {
-          const s = 0.18 + leaf * 0.16;
+        for (let leaf = 0; leaf < 2; leaf++) {
+          const s = 0.32 + leaf * 0.3;
           const dir = direction.clone().multiplyScalar(0.40)
             .addScaledVector(across, (leaf % 2 ? -1 : 1) * (0.65 + leafRandom() * 0.22));
           dir.y = -0.15 - s * 0.55 + leafRandom() * 0.26;
@@ -473,9 +562,14 @@ export function createAnji(placer) {
       vec2 p = vec2(u, az);
       float patches = anjiNoise(p * vec2(0.09, 0.055));
       float fine = anjiNoise(p * 0.83 + vWp.y * 0.13);
+      float woodland = anjiNoise(p * vec2(0.017, 0.011) + anjiNoise(p * 0.004) * 2.5);
+      float crowns = anjiNoise(p * vec2(0.21, 0.16) + woodland * 4.0);
+      float resolved = 1.0 - smoothstep(0.5, 3.0, length(fwidth(p)));
+      vec3 forest = mix(vec3(0.045, 0.12, 0.042), vec3(0.14, 0.29, 0.085), woodland);
+      forest *= 0.78 + 0.42 * mix(0.5, crowns, resolved);
       if (u < 0.0) {
         float meadow = anjiNoise(p * vec2(0.014, 0.009) + anjiNoise(p * 0.004) * 3.0);
-        vec3 greenery = mix(vec3(0.095, 0.255, 0.060), vec3(0.245, 0.40, 0.115), meadow);
+        vec3 greenery = mix(forest, vec3(0.16, 0.32, 0.085), meadow * 0.38);
         float cover = smoothstep(0.42, 0.88, N.y) * smoothstep(8.0, 35.0, -u);
         albedo = mix(vec3(0.12, 0.15, 0.075), greenery, 0.45 + cover * 0.55);
         albedo *= 0.86 + patches * 0.22;
@@ -488,10 +582,9 @@ export function createAnji(placer) {
       } else {
         // Geometry normals stay finite at silhouettes and reflection clipping edges.
         anjiWetStone(vWp, N, albedo, gloss, shin);
-        float cover = smoothstep(0.48, 0.88, N.y) * smoothstep(8.0, 26.0, u)
-          * (0.55 + patches * 0.45);
-        vec3 vegetation = mix(vec3(0.085, 0.16, 0.083), vec3(0.20, 0.285, 0.14), patches);
-        albedo = mix(albedo, vegetation, cover);
+        float cover = smoothstep(0.24, 0.74, N.y) * smoothstep(8.0, 22.0, u)
+          * (0.84 + patches * 0.16);
+        albedo = mix(albedo, forest, cover);
         float shoulder = 1.0 - smoothstep(5.6, 8.5, u);
         albedo = mix(albedo, vec3(0.17, 0.17, 0.13) * (0.8 + fine * 0.3), shoulder);
         gloss = mix(gloss, 0.055, max(cover, shoulder));
@@ -499,6 +592,7 @@ export function createAnji(placer) {
     `,
   });
   const leavesTexture = leafSprayTexture();
+  const crownsTexture = canopyTexture();
   const populationOffset = { value: 0 };
   const viewerZ = { value: 0 };
   const pools = [];
@@ -508,18 +602,20 @@ export function createAnji(placer) {
   let populationOrigin = 0;
   let detail = 0.84;
   let leftBambooRange = 560;
+  let forestRange = 1300;
 
   function population(kind, geometry, variant, label, lod) {
     const rock = kind === 'rock';
     const material = worldMaterial({
       uniforms: {
-        tAnjiLeaves: { value: leavesTexture }, uPopulationOffset: populationOffset,
+        tAnjiLeaves: { value: leavesTexture }, tAnjiCanopy: { value: crownsTexture }, uPopulationOffset: populationOffset,
         uAnjiViewerZ: viewerZ, uAnjiLod: { value: new THREE.Vector4(...lod) },
       },
       vertPars: `
         attribute vec4 aPlant;
         attribute vec4 aShape;
         attribute vec2 aSlope;
+        attribute float aWidth;
         uniform float uPopulationOffset;
         uniform float uAnjiViewerZ;
         varying float vPlantDistance;
@@ -529,8 +625,8 @@ export function createAnji(placer) {
       `,
       place: `
         float iz = aPlant.z + uPopulationOffset;
-        vec3 p = position * aPlant.w;
-        vec3 n = normal;
+        vec3 p = vec3(position.x * aWidth, position.y, position.z * aWidth) * aPlant.w;
+        vec3 n = normalize(vec3(normal.x / aWidth, normal.y, normal.z / aWidth));
         float cs = cos(aShape.x), sn = sin(aShape.x);
         p.xz = mat2(cs, -sn, sn, cs) * p.xz;
         n.xz = mat2(cs, -sn, sn, cs) * n.xz;
@@ -538,7 +634,7 @@ export function createAnji(placer) {
           float skirt = 1.0 - smoothstep(0.0, 0.9, position.y);
           p.y += dot(aSlope, p.xz) * skirt - 0.12;
         ` : `
-          float flexibility = ${kind === 'bamboo' ? '0.00045' : '0.024'};
+          float flexibility = ${kind === 'bamboo' ? '0.00045' : kind === 'tree' ? '0.00016' : '0.024'};
           float wave = sin(uTime * 0.55 + aShape.z);
           float sway = flexibility * p.y * p.y;
           p.x += wave * sway;
@@ -549,6 +645,7 @@ export function createAnji(placer) {
         wp = vec3(roadX(z) + aPlant.x + p.x, aPlant.y + p.y, z);
         wn = normalize(vec3(n.x, n.y, n.z - roadDX(z) * n.x));
         vCol *= aShape.y;
+        vCol.rb *= vec2(0.86 + 0.22 * sin(aShape.z), 0.92 + 0.16 * cos(aShape.z));
         vPlantDistance = length(vec2(aPlant.x, iz - uAnjiViewerZ));
         vAnjiHeight = position.y;
         vAnjiCullDistance = aShape.w;
@@ -556,6 +653,7 @@ export function createAnji(placer) {
       `,
       fragPars: `
         uniform sampler2D tAnjiLeaves;
+        uniform sampler2D tAnjiCanopy;
         uniform vec4 uAnjiLod;
         varying float vPlantDistance;
         varying float vAnjiHeight;
@@ -577,7 +675,7 @@ export function createAnji(placer) {
       `,
     });
     const instanced = instancedGeo(geometry, 0);
-    for (const [name, size] of [['aPlant', 4], ['aShape', 4], ['aSlope', 2]]) {
+    for (const [name, size] of [['aPlant', 4], ['aShape', 4], ['aSlope', 2], ['aWidth', 1]]) {
       instanced.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(8192 * size), size)
         .setUsage(THREE.DynamicDrawUsage));
     }
@@ -586,12 +684,21 @@ export function createAnji(placer) {
   }
 
   for (const [level, label, lod] of [
-    [0, 'near', [0, 0, 65, 100]],
-    [1, 'middle', [65, 100, 230, 310]],
-    [3, 'far', [230, 310, 1100, 1300]],
+    [0, 'near', [0, 0, 40, 65]],
+    [1, 'middle', [40, 65, 170, 240]],
+    [3, 'far', [170, 240, 1000, 1200]],
   ]) {
     splitVariants(bambooGeometry(level, ANJI_BAMBOO_VARIANTS), ANJI_BAMBOO_VARIANTS).forEach((geometry, variant) => {
       population('bamboo', geometry, variant, label, lod);
+    });
+  }
+  for (const [level, label, lod] of [
+    [0, 'near', [0, 0, 55, 85]],
+    [1, 'middle', [55, 85, 240, 320]],
+    [2, 'far', [240, 320, 1450, 1650]],
+  ]) {
+    splitVariants(treeGeometry(level), ANJI_TREE_VARIANTS).forEach((geometry, variant) => {
+      population('tree', geometry, variant, label, lod);
     });
   }
   splitVariants(undergrowthGeometry(), 4).forEach((geometry, variant) => {
@@ -641,28 +748,30 @@ export function createAnji(placer) {
       const entries = new Map();
       for (const chunk of chunks.values()) {
         for (const plant of chunk.plants || []) {
-          if (plant.kind !== 'rock' && plant.phase / TAU > detail) continue;
+          if (plant.kind !== 'rock' && plant.qualitySeed > detail) continue;
           const key = `${plant.kind}-${plant.variant}`;
           if (!entries.has(key)) entries.set(key, []);
           entries.get(key).push(plant);
         }
       }
       for (const { kind, variant, lod, mesh } of pools) {
-        const { aPlant, aShape, aSlope } = mesh.geometry.attributes;
+        const { aPlant, aShape, aSlope, aWidth } = mesh.geometry.attributes;
         let count = 0;
         for (const plant of entries.get(`${kind}-${variant}`) || []) {
           const distance = Math.hypot(plant.u, plant.z - absoluteZ);
-          const drawDistance = kind === 'bamboo' && plant.u < 0
+          const drawDistance = kind === 'tree' ? forestRange : kind === 'bamboo' && plant.u < 0
             ? 280 + (leftBambooRange - 280) * plant.lodSeed ** 3 : 0;
           // Keep a 20 m margin for the 16 m population refresh; the shader fades out first.
           if (distance < lod[0] - 20 || distance > lod[3] + 20
             || (drawDistance > 0 && distance > drawDistance + 20)) continue;
+          if (count === aPlant.count) break;
           aPlant.setXYZW(count, plant.u, plant.y, plant.z - populationOrigin, plant.scale);
           aShape.setXYZW(count, plant.yaw, plant.tint, plant.phase, drawDistance);
           aSlope.setXY(count, plant.du, plant.dz);
+          aWidth.setX(count, plant.width);
           count++;
         }
-        for (const attribute of [aPlant, aShape, aSlope]) {
+        for (const attribute of [aPlant, aShape, aSlope, aWidth]) {
           attribute.clearUpdateRanges();
           if (count) {
             attribute.addUpdateRange(0, count * attribute.itemSize);
@@ -725,6 +834,7 @@ export function createAnji(placer) {
     setQuality(key) {
       detail = { low: 0.68, mid: 0.84, high: 0.94, ultra: 1 }[key];
       leftBambooRange = { low: 440, mid: 560, high: 700, ultra: 840 }[key];
+      forestRange = { low: 1000, mid: 1300, high: 1550, ultra: 1650 }[key];
       lastPopulation = NaN;
     },
     update(dt, player) {

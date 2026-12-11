@@ -1,4 +1,5 @@
 import { ROAD } from '../config.js';
+import { TRAFFIC_LIGHTS } from '../core/globals.js';
 
 export const glf = (n) => Number(n).toFixed(6);
 
@@ -59,6 +60,44 @@ float roadDX(float z) {
 export const LIGHTING = /* glsl */ `
 #define LAMP_P 130.0
 
+uniform int uTrafficHeadCount;
+uniform vec4 uTrafficHeadPos[${TRAFFIC_LIGHTS}];
+uniform vec2 uTrafficHeadDir[${TRAFFIC_LIGHTS}];
+uniform vec3 uTrafficHeadColor[${TRAFFIC_LIGHTS}];
+
+void trafficLight(vec3 P, vec3 N, vec3 V, float shin, out vec3 diff, out vec3 spec) {
+  diff = vec3(0.0);
+  spec = vec3(0.0);
+  for (int i = 0; i < ${TRAFFIC_LIGHTS}; i++) {
+    if (i >= uTrafficHeadCount) break;
+    vec4 pos = uTrafficHeadPos[i];
+    vec2 dir = uTrafficHeadDir[i];
+    vec3 ray = P - pos.xyz;
+    float f = dot(ray.xz, dir);
+    if (f <= 0.5 || f >= 58.0) continue;
+    float lateral = dot(ray.xz, vec2(-dir.y, dir.x));
+    float beamWidth = 0.55 + 0.095 * f;
+    vec2 offsets = vec2(lateral - pos.w, lateral + pos.w) / beamWidth;
+    float hot = 0.5 * (exp(-offsets.x * offsets.x) + exp(-offsets.y * offsets.y));
+    float scatterWidth = 1.4 + 0.24 * f;
+    float scatter = 0.28 * exp(-lateral * lateral / (scatterWidth * scatterWidth));
+    float slope = ray.y / max(f, 1.0);
+    float cut = 1.0 - smoothstep(-0.025, 0.015, slope);
+    float verticalSlope = (slope + 0.045) / 0.09;
+    float vertical = exp(-verticalSlope * verticalSlope);
+    float shape = (hot + scatter) * cut * vertical
+      * smoothstep(0.5, 2.5, f) * (1.0 - smoothstep(32.0, 58.0, f));
+    float d2 = dot(ray, ray);
+    vec3 light = uTrafficHeadColor[i] * shape / (d2 + 10.0);
+    vec3 L = -ray * inversesqrt(d2);
+    float ndl = max(dot(N, L), 0.0);
+    diff += light * ndl;
+    vec3 halfDir = L + V;
+    vec3 H = halfDir / max(length(halfDir), 1e-4);
+    spec += light * ndl * pow(max(dot(N, H), 0.0), clamp(shin * 0.5, 6.0, 24.0));
+  }
+}
+
 // 路灯的漫反射 + 高光。只算前后夹住该点的两盏灯、且只算同侧的灯头：
 // 更远的灯贡献不到 1%，这样每个像素只需 2 次计算。
 void lampLight(vec3 P, vec3 N, vec3 V, float shin, out vec3 diff, out vec3 spec) {
@@ -117,10 +156,13 @@ vec3 shadeSurface(vec3 albedo, vec3 N, vec3 V, vec3 P, float gloss, float shin, 
   vec3 ld;
   vec3 ls;
   lampLight(P, N, V, shin, ld, ls);
+  vec3 td;
+  vec3 ts;
+  trafficLight(P, N, V, shin, td, ts);
   float hb = headBeam(P);
   vec3 toHead = normalize(uHeadPos - P);
   vec3 sunlight = uSunColor * max(dot(N, uSunDir), 0.0);
-  vec3 col = albedo * (amb + ld + sunlight + uHeadColor * hb * max(dot(N, toHead), 0.0));
+  vec3 col = albedo * (amb + ld + td + sunlight + uHeadColor * hb * max(dot(N, toHead), 0.0));
   vec3 sunHalf = normalize(uSunDir + V);
   col += uSunColor * gloss * pow(max(dot(N, sunHalf), 0.0), shin) * 0.22;
   // 逆反射材料（标志牌、车牌）：把大灯的光原路打回来
@@ -131,7 +173,7 @@ vec3 shadeSurface(vec3 albedo, vec3 N, vec3 V, vec3 P, float gloss, float shin, 
   // 反射的环境：贴近地平线的方向是较亮的雾色，往上过渡到天顶，往下是暗的地面
   vec3 env = mix(uGndAmb * 1.5, mix(uFogColor * 1.15, uSkyTop * 1.3, smoothstep(0.0, 0.7, R.y)), smoothstep(-0.25, 0.05, R.y)) * flash;
   // 高光按光泽度做能量归一：越光滑的表面高光越小越亮，粗糙表面只有一层很淡的泛光
-  col += gloss * (0.03 + 0.62 * fres) * env + gloss * ls * (shin + 8.0) * 0.0032;
+  col += gloss * (0.03 + 0.62 * fres) * env + gloss * (ls + ts * 0.35) * (shin + 8.0) * 0.0032;
   return col;
 }
 

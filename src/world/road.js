@@ -225,11 +225,16 @@ export function createRoad(placer) {
         vec3 ls;
         lampLight(P, vec3(0.0, 1.0, 0.0), V, 20.0, ld, ls);
         float hb = headBeam(P);
+        vec3 td;
+        vec3 ts;
+        trafficLight(P, vec3(0.0, 1.0, 0.0), V, 20.0, td, ts);
         vec3 toHead = normalize(uHeadPos - P);
         vec3 amb = uSkyAmb * (1.0 + uFlash * 8.0);
-        vec3 col = albedo * (amb + ld + uHeadColor * hb * max(toHead.y, 0.0));
+        vec3 col = albedo * (amb + ld + td + uHeadColor * hb * max(toHead.y, 0.0));
         col += paint * mark * uHeadColor * hb * 0.22; // 标线玻璃珠的逆反射
+        col += paint * mark * td * 0.08;
         col = col * (1.0 - Fw) + refl * Fw;
+        col += ts * (0.008 + 0.024 * puddle) * (0.25 + 0.75 * uRain) * (1.0 - 0.35 * mark);
 
         // ---- 雨点砸在路面上溅起的水花：近处路面上一闪即逝的小亮点，雨大时路面像在「沸腾」
         if (nearF > 0.0) {

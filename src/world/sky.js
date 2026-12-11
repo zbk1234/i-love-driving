@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { shared } from '../core/globals.js';
 import { COMMON } from '../shaders/common.js';
+import { createMeteors, METEOR_SKY } from './meteors.js';
 
 export function createSky() {
+  const meteors = createMeteors();
   const material = new THREE.ShaderMaterial({
     uniforms: {
       ...shared(),
+      ...meteors.uniforms,
       // Runtime float: 0 = low, 1 = medium, 2 = high/ultra. No shader rebuild.
       uSkyDetail: { value: 2 },
     },
@@ -187,6 +190,8 @@ export function createSky() {
         return stars;
       }
 
+      ${METEOR_SKY}
+
       vec3 lowerHaze(vec3 col, float h, float groundScale) {
         return mix(uFogColor * groundScale, col, smoothstep(-0.20, -0.015, h));
       }
@@ -220,6 +225,7 @@ export function createSky() {
             // Include the actual render target's angular pixel size (mirrors and low quality).
             float meiliPixelWidth = max(pixelWidth, max(uPixelAngle, 0.00005));
             col += meiliNightSky(d, plane, meiliPixelWidth) * nightWeight * smoothstep(0.015, 0.16, h);
+            if (uMeteorCount > 0) col += meiliMeteors(d, meiliPixelWidth) * nightWeight;
           }
           float snowVeil = clamp(uSnow / 0.9, 0.0, 1.0) * 0.60;
           col = mix(col, uFogColor * (0.8 + 0.25 * dayWeight), snowVeil);
@@ -312,6 +318,7 @@ export function createSky() {
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), material);
   mesh.name = 'sky';
+  mesh.updateMeteors = meteors.update;
   mesh.frustumCulled = false;
   mesh.renderOrder = 100; // Keep opaque-geometry depth rejection, including reflections.
   return mesh;

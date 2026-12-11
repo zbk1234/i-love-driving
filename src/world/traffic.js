@@ -1,15 +1,19 @@
 import * as THREE from 'three';
 import { CAR, ROAD, laneCenter } from '../config.js';
-import { G, shared } from '../core/globals.js';
+import { G, shared, TRAFFIC_LIGHTS } from '../core/globals.js';
 import { COMMON, LIGHTING } from '../shaders/common.js';
 import { roadX, roadYaw } from '../core/roadmath.js';
-import { SPECS, PAINTS, buildVehicle } from './vehicles.js';
+import { SPECS, PAINTS, buildVehicle, brakeLightZ } from './vehicles.js';
 import { buildMotorcycle, MOTORCYCLE_SPEC } from './motorcycle.js';
 import { worldMaterial, instancedGeo } from './materials.js';
 import { SPRITE_QUAD } from './props.js';
 
-// 车流：同向 16 辆（会跟车、会变道超车）+ 对向 12 辆。
-// 车身是程序化放样出来的，雨雾里主要靠轮廓、尾灯和水雾来传达真实感。
+const TRAFFIC_MIX = {
+  city: { sedan: 27, suv: 22, hatchback: 13, wagon: 10, coupe: 7, van: 8, pickup: 4, truck: 6, bus: 3 },
+  desert: { suv: 30, pickup: 22, sedan: 16, wagon: 10, motorcycle: 14, truck: 8 },
+  anji: { sedan: 22, suv: 26, hatchback: 20, wagon: 18, van: 14 },
+  meili: { suv: 36, wagon: 24, sedan: 18, hatchback: 12, van: 10 },
+};
 
 function makeSpriteSet(capacity, attrs, material) {
   const geo = instancedGeo(SPRITE_QUAD, 0);
@@ -27,15 +31,17 @@ function makeSpriteSet(capacity, attrs, material) {
 }
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const rand = (a, b) => a + Math.random() * (b - a);
 // 预计还有几秒并排时通知音频播放驶过声（实录里车开到最近要 3 s 左右）
 const PASS_LEAD = 3.2;
 
 export class Traffic {
-  constructor() {
+  constructor({ random = Math.random } = {}) {
+    this.random = random;
     this.group = new THREE.Group();
-    this.same = [];
-    this.opp = [];
+    this._cars = [];
+    this._geometryCache = new Map();
+    this._appearances = new Map();
+    this._recentKinds = { same: [], opp: [] };
     this.passby = { gain: 0, pan: 0 };
     this.onPass = null; // (ttc, 相对速度, 横向间距, 是否大车) => void
 
@@ -57,27 +63,26 @@ export class Traffic {
       `,
     });
 
-    const kindsSame = ['sedan', 'suv', 'sedan', 'truck', 'sedan', 'van', 'suv', 'sedan', 'bus', 'sedan', 'suv', 'truck', 'sedan', 'van', 'suv', 'sedan'];
-    const kindsOpp = ['sedan', 'suv', 'truck', 'sedan', 'van', 'sedan', 'suv', 'bus', 'sedan', 'sedan', 'suv', 'sedan'];
-    const make = (kind, dir, i) => {
-      const paint = PAINTS[(i * 5 + (dir > 0 ? 0 : 3)) % PAINTS.length];
-      const mesh = new THREE.Mesh(kind === 'motorcycle' ? buildMotorcycle(paint) : buildVehicle(kind, paint), carMat);
+    this._emptyGeometry = new THREE.BufferGeometry();
+    const makePool = (count, dir) => Array.from({ length: count }, () => {
+      const mesh = new THREE.Mesh(this._emptyGeometry, carMat);
       mesh.visible = false;
       this.group.add(mesh);
-      return {
-        mesh, kind, spec: kind === 'motorcycle' ? MOTORCYCLE_SPEC : SPECS[kind], dir, heavy: kind === 'truck' || kind === 'bus',
-        active: false, u: 0, targetU: 0, z: 0, v: 0, vDes: 20, brake: 0, blocked: 0, blink: 0, cool: rand(2, 8), passCue: false,
-        led: i % 3 === 0,
+      const c = {
+        mesh, dir, active: false, pendingAppearance: false, appearance: -1,
+        u: 0, targetU: 0, z: 0, v: 0, vDes: 20, brake: 0, blocked: 0, blink: 0, cool: 0, passCue: false,
       };
-    };
-    kindsSame.forEach((k, i) => this.same.push(make(k, 1, i)));
-    kindsOpp.forEach((k, i) => this.opp.push(make(k, -1, i)));
-    this.citySame = this.same;
-    this.cityOpp = this.opp;
-    this.desertSame = ['suv', 'sedan', 'motorcycle', 'truck'].map((k, i) => make(k, 1, i));
-    this.desertOpp = ['sedan', 'motorcycle', 'suv'].map((k, i) => make(k, -1, i));
-    this.anjiSame = this.citySame.filter((c) => ['sedan', 'suv', 'van'].includes(c.kind)).slice(0, 5);
-    this.anjiOpp = this.cityOpp.filter((c) => ['sedan', 'suv', 'van'].includes(c.kind)).slice(0, 5);
+      this._cars.push(c);
+      return c;
+    });
+    this.citySame = makePool(16, 1);
+    this.cityOpp = makePool(12, -1);
+    this.desertSame = makePool(4, 1);
+    this.desertOpp = makePool(3, -1);
+    this.anjiSame = makePool(5, 1);
+    this.anjiOpp = makePool(5, -1);
+    this.same = this.citySame;
+    this.opp = this.cityOpp;
     this.scene = 'city';
 
     // ---- 车灯光斑（加色混合的公告板）
@@ -93,34 +98,48 @@ export class Traffic {
           attribute vec4 iDir;
           attribute float iSize;
           varying vec2 vC;
+          varying vec2 vOffset;
           varying vec3 vCol;
           varying float vCore;
           varying float vHaze;
+          varying float vHeight;
           void main() {
             vec4 mv = viewMatrix * vec4(iPos, 1.0);
             float dist = length(mv.xyz);
             vec3 toCam = normalize(cameraPosition - iPos);
             float lobe = pow(max(dot(toCam, iDir.xyz), 0.0), iDir.w);
-            float size = max(iSize * (1.0 + dist * 0.012), dist * uPixelAngle * 2.0);
+            float radius = max(iSize * (1.0 + dist * 0.004), dist * uPixelAngle * 2.0);
+            vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+            vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+            vec2 extent = vec2(radius, min(radius, max(0.06, iPos.y * 0.72)));
+            // 光晕留在地面上方，避免公告板下半部被道路深度硬切。
+            float groundSpan = dot(abs(vec2(right.y, up.y)), extent);
+            extent *= min(1.0, max(iPos.y - 0.045, 0.01) / max(groundSpan, 0.001));
             vC = position.xy;
-            vCore = max(0.12, dist * uPixelAngle * 1.3 / size);
+            vOffset = position.xy * extent;
+            vHeight = iPos.y + right.y * vOffset.x + up.y * vOffset.y;
+            vCore = max(0.025, dist * uPixelAngle * 0.85);
             vHaze = min(dist * uFogDensity, 1.6);
             vCol = iCol * lobe * exp(-dist * uFogDensity);
-            mv.xy += position.xy * size;
+            mv.xy += vOffset;
             gl_Position = projectionMatrix * mv;
           }
         `,
         fragmentShader: /* glsl */ `
           varying vec2 vC;
+          varying vec2 vOffset;
           varying vec3 vCol;
           varying float vCore;
           varying float vHaze;
+          varying float vHeight;
           void main() {
             float r = length(vC);
             if (r > 1.0) discard;
-            float core = exp(-r * r / (vCore * vCore)) * 0.0144 / (vCore * vCore);
-            float halo = exp(-r * 5.0) * 0.07 * (0.5 + vHaze);
-            gl_FragColor = vec4(vCol * (core + halo) * smoothstep(1.0, 0.7, r), 1.0);
+            float core = exp(-dot(vOffset, vOffset) / (vCore * vCore)) * min(2.8, 0.0036 / (vCore * vCore));
+            float halo = exp(-r * r * 7.0) * 0.025 * (0.35 + vHaze);
+            float flare = exp(-vOffset.y * vOffset.y / (vCore * vCore * 0.16)) * exp(-abs(vC.x) * 6.0) * 0.009;
+            float edge = (1.0 - smoothstep(0.72, 1.0, r)) * smoothstep(0.045, 0.18, vHeight);
+            gl_FragColor = vec4(vCol * (core + halo + flare) * edge, 1.0);
           }
         `,
         blending: THREE.AdditiveBlending,
@@ -181,11 +200,75 @@ export class Traffic {
     this._sprayList = [];
   }
 
+  _rand(a, b) {
+    return a + this.random() * (b - a);
+  }
+
+  _randomize(c) {
+    const recent = this._recentKinds[c.dir > 0 ? 'same' : 'opp'];
+    const choices = Object.entries(TRAFFIC_MIX[this.scene]).map(([kind, weight]) => [kind, weight / (1 + recent.filter((k) => k === kind).length * 1.5)]);
+    let pick = this.random() * choices.reduce((sum, [, weight]) => sum + weight, 0);
+    let kind = choices.at(-1)[0];
+    for (const [candidate, weight] of choices) {
+      pick -= weight;
+      if (pick < 0) { kind = candidate; break; }
+    }
+    recent.push(kind);
+    if (recent.length > 4) recent.shift();
+
+    if (!this._appearances.has(kind)) {
+      const paints = PAINTS.map((_, i) => i);
+      for (let i = paints.length - 1; i > 0; i--) {
+        const j = Math.floor(this.random() * (i + 1));
+        [paints[i], paints[j]] = [paints[j], paints[i]];
+      }
+      this._appearances.set(kind, paints.slice(0, kind === 'motorcycle' ? 3 : 6).map((paint, i) => ({ paint, variant: i % 3 })));
+    }
+    const looks = this._appearances.get(kind);
+    const appearance = kind === c.kind
+      ? (c.appearance + 1 + Math.floor(this.random() * (looks.length - 1))) % looks.length
+      : Math.floor(this.random() * looks.length);
+    Object.assign(c, {
+      kind, spec: kind === 'motorcycle' ? MOTORCYCLE_SPEC : SPECS[kind],
+      heavy: kind === 'truck' || kind === 'bus', appearance,
+      ...looks[appearance], led: this.random() < 0.65, pendingAppearance: true,
+      headway: this._rand(1.15, 1.75), acceleration: this._rand(1.3, 1.8), patience: this._rand(1.8, 3.8),
+      cool: this._rand(2, 8),
+    });
+  }
+
+  _show(c) {
+    const key = `${c.kind}:${c.paint}:${c.variant}`;
+    if (!this._geometryCache.has(key)) {
+      const paint = PAINTS[c.paint];
+      const high = c.kind === 'motorcycle' ? buildMotorcycle(paint) : buildVehicle(c.kind, paint, { variant: c.variant });
+      const low = c.kind === 'motorcycle' ? high : buildVehicle(c.kind, paint, { variant: c.variant, detail: false });
+      this._geometryCache.set(key, { high, low });
+    }
+    c.geometries = this._geometryCache.get(key);
+    c.detail = false;
+    c.mesh.geometry = c.geometries.low;
+    c.mesh.position.set(roadX(c.z) + c.u, 0, c.z);
+    c.mesh.rotation.y = roadYaw(c.z) + (c.dir < 0 ? Math.PI : 0);
+    c.mesh.visible = true;
+    c.pendingAppearance = false;
+  }
+
+  _updateDetail(c, camPos) {
+    const distanceSq = c.mesh.position.distanceToSquared(camPos);
+    if (c.detail && distanceSq > 120 ** 2) c.detail = false;
+    else if (!c.detail && distanceSq < 95 ** 2) c.detail = true;
+    c.mesh.geometry = c.detail ? c.geometries.high : c.geometries.low;
+  }
+
   setScene(scene, player) {
-    for (const c of [...this.citySame, ...this.cityOpp, ...this.desertSame, ...this.desertOpp]) {
+    for (const c of this._cars) {
       c.active = false;
+      c.pendingAppearance = false;
       c.mesh.visible = false;
     }
+    this._recentKinds.same.length = 0;
+    this._recentKinds.opp.length = 0;
     this.scene = scene;
     this.same = scene === 'desert' ? this.desertSame : (scene === 'anji' || scene === 'meili') ? this.anjiSame : this.citySame;
     this.opp = scene === 'desert' ? this.desertOpp : (scene === 'anji' || scene === 'meili') ? this.anjiOpp : this.cityOpp;
@@ -197,11 +280,16 @@ export class Traffic {
 
   // 初始时把车撒在自车前后
   reset(player) {
+    for (const c of [...this.same, ...this.opp]) {
+      c.active = false;
+      c.mesh.visible = false;
+      this._randomize(c);
+    }
     for (const c of this.same) {
-      for (let tries = 0; tries < 20 && !c.active; tries++) this._spawnSame(c, player, c.kind === 'motorcycle' ? -95 : rand(-600, 200));
+      for (let tries = 0; tries < 20 && !c.active; tries++) this._spawnSame(c, player, c.kind === 'motorcycle' ? -95 : this._rand(-600, 200));
     }
     for (const c of this.opp) {
-      for (let tries = 0; tries < 20 && !c.active; tries++) this._spawnOpp(c, player, rand(-900, 150));
+      for (let tries = 0; tries < 20 && !c.active; tries++) this._spawnOpp(c, player, this._rand(-900, 150));
     }
   }
 
@@ -218,26 +306,28 @@ export class Traffic {
   }
 
   _spawnSame(c, player, forceDz) {
-    const lane = ROAD.LANES === 1 ? 0 : c.kind === 'motorcycle' ? ROAD.LANES - 1 : c.heavy ? (Math.random() < 0.65 ? ROAD.LANES - 1 : 1) : Math.floor(Math.random() * ROAD.LANES);
-    const vDes = ((ROAD.LANES === 1 ? 11.5 : [27.5, 23.5, 19.5][lane]) + rand(-2, 2)) * (c.heavy ? 0.93 : 1);
+    if (!c.pendingAppearance) this._randomize(c);
+    const lane = ROAD.LANES === 1 ? 0 : c.kind === 'motorcycle' ? ROAD.LANES - 1 : c.heavy ? (this.random() < 0.65 ? ROAD.LANES - 1 : 1) : Math.floor(this.random() * ROAD.LANES);
+    const vDes = ((ROAD.LANES === 1 ? 11.5 : [27.5, 23.5, 19.5][lane]) + this._rand(-2, 2)) * (c.heavy ? 0.93 : 1);
     const faster = vDes > player.speed + 1.5;
-    const dz = forceDz ?? (faster ? rand(170, 255) : -rand(430, 660));
+    const dz = forceDz ?? (faster ? this._rand(170, 255) : -this._rand(430, 660));
     const z = player.z + dz;
-    const u = laneCenter(lane) + rand(-0.15, 0.15);
+    const u = laneCenter(lane) + this._rand(-0.15, 0.15);
     if (!this._laneClear(this.same, c, u, z, 55)) return;
     if (Math.abs(u - player.u) < 2.2 && Math.abs(dz) < 60) return;
     Object.assign(c, { u, targetU: u, z, v: vDes, vDes, active: true, brake: 0, blocked: 0, blink: 0, passCue: false });
-    c.mesh.visible = true;
+    this._show(c);
   }
 
   _spawnOpp(c, player, forceDz) {
-    const lane = c.heavy ? ROAD.LANES - 1 : Math.floor(Math.random() * ROAD.LANES);
-    const dz = forceDz ?? -rand(680, 980);
+    if (!c.pendingAppearance) this._randomize(c);
+    const lane = c.heavy || c.kind === 'motorcycle' ? ROAD.LANES - 1 : Math.floor(this.random() * ROAD.LANES);
+    const dz = forceDz ?? -this._rand(680, 980);
     const z = player.z + dz;
     const u = -laneCenter(lane);
     if (!this._laneClear(this.opp, c, u, z, 60)) return;
-    Object.assign(c, { u, targetU: u, z, v: (ROAD.LANES === 1 ? 11 : [27, 24, 20][lane]) + rand(-2, 2), active: true });
-    c.mesh.visible = true;
+    Object.assign(c, { u, targetU: u, z, v: (ROAD.LANES === 1 ? 11 : [27, 24, 20][lane]) + this._rand(-2, 2), active: true, brake: 0, blink: 0, passCue: false });
+    this._show(c);
   }
 
   // 自车前方同车道最近的车：自适应巡航用
@@ -313,8 +403,8 @@ export class Traffic {
           }
         }
       }
-      const sStar = 4 + c.v * 1.3 + (c.v * (c.v - lv)) / 3.9;
-      let acc = 1.6 * (1 - (c.v / c.vDes) ** 4 - (Math.max(sStar, 0) / Math.max(gap, 0.5)) ** 2);
+      const sStar = 4 + c.v * c.headway + (c.v * (c.v - lv)) / 3.9;
+      let acc = c.acceleration * (1 - (c.v / c.vDes) ** 4 - (Math.max(sStar, 0) / Math.max(gap, 0.5)) ** 2);
       acc = clamp(acc, -7, 1.8);
       c.v = Math.max(0, c.v + acc * dt);
       c.z -= c.v * dt;
@@ -326,7 +416,7 @@ export class Traffic {
       if (!changing) {
         c.blink = 0;
         c.blocked = gap < 10 + c.v * 1.9 && c.v < c.vDes - 1.5 ? c.blocked + dt : 0;
-        if (ROAD.LANES > 1 && c.blocked > 2.0 && c.cool < 0) {
+        if (ROAD.LANES > 1 && c.blocked > c.patience && c.cool < 0) {
           const lane = Math.round((c.u - laneCenter(0)) / ROAD.LANE_W);
           for (const dl of [-1, 1]) {
             const nl = lane + dl;
@@ -338,7 +428,7 @@ export class Traffic {
               c.targetU = nu;
               c.blink = dl;
               c.blocked = 0;
-              c.cool = rand(6, 14);
+              c.cool = this._rand(6, 14);
               break;
             }
           }
@@ -356,6 +446,7 @@ export class Traffic {
       }
       c.mesh.position.set(roadX(c.z) + c.u, 0, c.z);
       c.mesh.rotation.y = roadYaw(c.z) + (changing ? Math.sign(c.targetU - c.u) * -0.035 : 0);
+      this._updateDetail(c, camPos);
 
       // 擦身而过的呼啸声
       const du = c.u - player.u;
@@ -392,6 +483,7 @@ export class Traffic {
       }
       c.mesh.position.set(roadX(c.z) + c.u, 0, c.z);
       c.mesh.rotation.y = roadYaw(c.z) + Math.PI;
+      this._updateDetail(c, camPos);
       if (Math.abs(dz) < 26) {
         const g = (1 - Math.abs(dz) / 26) ** 2 * 0.45 * (c.heavy ? 1.4 : 1);
         if (g > pg) {
@@ -406,7 +498,27 @@ export class Traffic {
     this._updateSprites(player, camPos);
   }
 
+  _updateHeadlights(camPos) {
+    const nearby = [...this.same, ...this.opp]
+      .filter((c) => c.active && c.mesh.position.distanceToSquared(camPos) < 140 ** 2)
+      .sort((a, b) => a.mesh.position.distanceToSquared(camPos) - b.mesh.position.distanceToSquared(camPos))
+      .slice(0, TRAFFIC_LIGHTS);
+    G.uTrafficHeadCount.value = nearby.length;
+    for (let i = 0; i < nearby.length; i++) {
+      const c = nearby[i], s = c.spec, p = c.mesh.position;
+      const fx = -Math.sin(c.mesh.rotation.y), fz = -Math.cos(c.mesh.rotation.y);
+      const offset = c.kind === 'motorcycle' ? -s.headZ : s.len / 2 + 0.033;
+      G.uTrafficHeadPos.value[i].set(p.x + fx * offset, s.head[1], p.z + fz * offset, c.kind === 'motorcycle' ? 0 : s.head[0]);
+      G.uTrafficHeadDir.value[i].set(fx, fz);
+      const distance = p.distanceTo(camPos);
+      const fade = clamp((140 - distance) / 40, 0, 1);
+      const intensity = 420 * fade * fade * (3 - 2 * fade) * (this.scene === 'desert' ? 0.18 : 1);
+      G.uTrafficHeadColor.value[i].setRGB(...(c.led ? [0.86, 0.93, 1] : [1, 0.9, 0.72])).multiplyScalar(intensity);
+    }
+  }
+
   _updateSprites(player, camPos) {
+    this._updateHeadlights(camPos);
     const L = this.lights;
     const iPos = L.buffers.iPos.array;
     const iCol = L.buffers.iCol.array;
@@ -437,15 +549,15 @@ export class Traffic {
       const p = c.mesh.position;
       const s = c.spec;
       const hl = c.kind === 'motorcycle' ? s.tailZ : s.len / 2 + 0.03;
-      const headOffset = c.kind === 'motorcycle' ? -s.headZ : hl;
+      const headOffset = c.kind === 'motorcycle' ? -s.headZ : s.len / 2 + 0.033;
       const tx = (s.tail[0] + s.tail[1]) / 2;
       const ty = (s.tail[2] + s.tail[3]) / 2;
       const [hx, hy] = s.head;
       const tI = 3.2 + c.brake * 11;
       for (const side of c.kind === 'motorcycle' ? [0] : [-1, 1]) {
-        push(p.x - fx * hl + rx * tx * side, ty, p.z - fz * hl + rz * tx * side, tI, tI * 0.045, tI * 0.02, -fx, -fz, 1.2, 0.55);
+        push(p.x - fx * hl + rx * tx * side, ty, p.z - fz * hl + rz * tx * side, tI, tI * 0.045, tI * 0.02, -fx, -fz, 1.2, 0.38);
         const hc = c.led ? [0.86, 0.93, 1.0] : [1.0, 0.9, 0.72];
-        push(p.x + fx * headOffset + rx * hx * side, hy, p.z + fz * headOffset + rz * hx * side, hc[0] * 55, hc[1] * 55, hc[2] * 55, fx, fz, 5.0, c.kind === 'motorcycle' ? 0.7 : 1.25);
+        push(p.x + fx * headOffset + rx * hx * side, hy, p.z + fz * headOffset + rz * hx * side, hc[0] * 38, hc[1] * 38, hc[2] * 38, fx, fz, 4.0, c.kind === 'motorcycle' ? 0.45 : 0.72);
         // 转向灯
         if (c.blink && blinkOn && side === (c.blink < 0 ? -1 : 1)) {
           push(p.x - fx * hl + rx * (tx + 0.1) * side, ty, p.z - fz * hl + rz * (tx + 0.1) * side, 9, 4.2, 0.4, -fx, -fz, 0.8, 0.5);
@@ -455,7 +567,10 @@ export class Traffic {
         const side = Math.sign(c.blink);
         push(p.x - fx * hl + rx * 0.24 * side, ty, p.z - fz * hl + rz * 0.24 * side, 9, 4.2, 0.4, -fx, -fz, 0.8, 0.3);
       }
-      if (c.kind !== 'motorcycle' && c.brake > 0.05) push(p.x - fx * (hl - 0.4), s.top, p.z - fz * (hl - 0.4), c.brake * 6, c.brake * 0.25, c.brake * 0.1, -fx, -fz, 1.2, 0.4);
+      if (c.kind !== 'motorcycle' && c.brake > 0.05) {
+        const bz = brakeLightZ(s, c.kind) + 0.003;
+        push(p.x - fx * bz, s.top, p.z - fz * bz, c.brake * 6, c.brake * 0.25, c.brake * 0.1, -fx, -fz, 1.2, 0.4);
+      }
 
       // 车后拖着的水雾（越往后越大越淡）
       if (rain > 0 && c.dir > 0 && c.v > 6) {

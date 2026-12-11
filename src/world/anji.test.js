@@ -4,7 +4,7 @@ import { createAnji } from './anji.js';
 import { Placer } from './materials.js';
 import { setRoadScene } from '../config.js';
 import { roadState, setOrigin } from '../core/roadmath.js';
-import { ANJI_BAMBOO_VARIANTS, ANJI_CHUNK, anjiPopulation } from './anji-terrain.js';
+import { ANJI_BAMBOO_VARIANTS, ANJI_TREE_VARIANTS, ANJI_CHUNK, anjiPopulation } from './anji-terrain.js';
 import { LIGHTING } from '../shaders/common.js';
 
 const terrains = (scene) => scene.group.children.filter((mesh) => mesh.name.startsWith('anji-terrain-'));
@@ -19,7 +19,7 @@ const anchors = (scene) => populations(scene).map((mesh) => {
 test('Anji streaming, origin rebasing, scene switching and density stay bounded', (t) => {
   const previousDocument = globalThis.document;
   const context = {
-    beginPath() {}, moveTo() {}, quadraticCurveTo() {}, stroke() {}, fill() {},
+    beginPath() {}, moveTo() {}, quadraticCurveTo() {}, stroke() {}, fill() {}, ellipse() {},
     fillRect() {}, strokeRect() {}, fillText() {},
   };
   globalThis.document = { createElement: () => ({ getContext: () => context }) };
@@ -49,8 +49,8 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
   const center = Math.floor(-1199 / ANJI_CHUNK);
   const plants = Array.from({ length: 13 }, (_, i) => anjiPopulation(center - 6 + i)).flat();
   let previous = new Set();
-  for (const [quality, density, range] of [
-    ['low', 0.68, 440], ['mid', 0.84, 560], ['high', 0.94, 700], ['ultra', 1, 840],
+  for (const [quality, density, range, forestRange] of [
+    ['low', 0.68, 440, 1000], ['mid', 0.84, 560, 1300], ['high', 0.94, 700, 1550], ['ultra', 1, 840, 1650],
   ]) {
     scene.setQuality(quality);
     scene.update(0, { z: -1199 }, 0);
@@ -64,9 +64,10 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
       const expectedProtected = new Set(), actualProtected = new Set();
       for (const plant of plants) {
         if (plant.kind !== kind || plant.variant !== Number(variant)
-          || (kind !== 'rock' && plant.phase / (Math.PI * 2) > density)) continue;
+          || (kind !== 'rock' && plant.qualitySeed > density)) continue;
         const distance = Math.hypot(plant.u, plant.z + 1199);
-        if (distance < lod.x - 20 || distance > lod.w + 20) continue;
+        if (distance < lod.x - 20 || distance > lod.w + 20
+          || (kind === 'tree' && distance > forestRange + 20)) continue;
         if (kind === 'bamboo' && plant.u < 0 && distance > 300) farBefore++;
         if (kind !== 'bamboo' || plant.u > 0 || distance <= 200) {
           expectedProtected.add(`${Math.fround(plant.u)},${Math.fround(plant.z - offset)}`);
@@ -82,6 +83,9 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
           assert.ok(cutoff >= 280 && cutoff <= range);
           assert.ok(distance <= cutoff + 20.001, 'fully faded distant plants are not submitted');
           if (distance > 300) farAfter++;
+        } else if (kind === 'tree') {
+          assert.equal(cutoff, forestRange);
+          assert.ok(distance <= cutoff + 20.001);
         } else assert.equal(cutoff, 0, 'right bamboo, rocks and shrubs keep their existing LOD');
         if (kind !== 'bamboo' || u > 0 || distance <= 200) actualProtected.add(id);
       }
@@ -98,6 +102,11 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
   scene.update(0, { z: -1199 }, 0);
   const before = anchors(scene);
   const beforeGround = terrains(scene).map((mesh) => [mesh.name, mesh.position.z]);
+  const versions = populations(scene).map((mesh) => Object.values(mesh.geometry.attributes).map((attribute) => attribute.version));
+  scene.update(0, { z: -1198 }, 0);
+  assert.deepEqual(populations(scene).map((mesh) => Object.values(mesh.geometry.attributes).map((attribute) => attribute.version)), versions,
+    'stationary and sub-cell motion reuse all instance buffers');
+  scene.update(0, { z: -1199 }, 0);
   setOrigin(-2400);
   scene.update(0, { z: 1201 }, 0);
   assert.deepEqual(anchors(scene), before);
@@ -109,7 +118,7 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
     scene.update(0, { z: z - roadState.originZ }, 0);
     assert.equal(terrains(scene).length, 25);
     for (const mesh of populations(scene)) {
-      for (const key of ['aPlant', 'aShape', 'aSlope']) {
+      for (const key of ['aPlant', 'aShape', 'aSlope', 'aWidth']) {
         const attribute = mesh.geometry.attributes[key];
         assert.ok(mesh.geometry.instanceCount <= attribute.count);
         assert.ok(attribute.array.subarray(0, mesh.geometry.instanceCount * attribute.itemSize).every(Number.isFinite));
@@ -131,7 +140,7 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
   scene.update(0, { z: -1199 }, 0);
   assert.ok(count() > low * 1.2);
   assert.equal(ANJI_BAMBOO_VARIANTS, 6);
-  assert.equal(populations(scene).length, ANJI_BAMBOO_VARIANTS * 3 + 7);
+  assert.equal(populations(scene).length, (ANJI_BAMBOO_VARIANTS + ANJI_TREE_VARIANTS) * 3 + 7);
   const heights = [];
   for (let variant = 0; variant < ANJI_BAMBOO_VARIANTS; variant++) {
     const near = scene.group.getObjectByName(`anji-bamboo-${variant}-near`).geometry;
@@ -152,7 +161,7 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
           atlasCells.add(`${uv.getX(i)},${uv.getY(i)}`);
         }
       }
-      assert.ok(atlasCells.size >= 8, 'all four leaf sprays are used');
+      assert.ok(atlasCells.size >= (geometry === far ? 4 : 8), 'LOD uses its canopy atlas tiles');
       geometry.computeBoundingBox();
       bounds.push(geometry.boundingBox.max.y);
     }
@@ -161,6 +170,28 @@ test('Anji streaming, origin rebasing, scene switching and density stay bounded'
   }
   assert.equal(new Set(heights).size, ANJI_BAMBOO_VARIANTS);
   assert.ok(Math.max(...heights) - Math.min(...heights) > 6, 'young and mature culms differ in height');
+  for (let variant = 0; variant < ANJI_TREE_VARIANTS; variant++) {
+    const near = scene.group.getObjectByName(`anji-tree-${variant}-near`).geometry;
+    const far = scene.group.getObjectByName(`anji-tree-${variant}-far`).geometry;
+    assert.ok(far.attributes.position.count < near.attributes.position.count / 4);
+    for (const label of ['near', 'middle', 'far']) {
+      const { position, normal, uv } = scene.group.getObjectByName(`anji-tree-${variant}-${label}`).geometry.attributes;
+      assert.ok(position.array.every(Number.isFinite));
+      assert.ok(normal.array.every(Number.isFinite));
+      assert.ok(uv.array.every((value) => value >= 0 && value <= 1));
+      for (let i = 0; i < position.count; i++) {
+        assert.ok(Math.hypot(position.getX(i), position.getZ(i)) < 5.7, 'mixed forest fits its shared clearance radius');
+        assert.ok(Math.abs(Math.hypot(normal.getX(i), normal.getY(i), normal.getZ(i)) - 1) < 1e-5);
+      }
+    }
+  }
+  scene.setQuality('high');
+  for (const z of [0, -200, -600, -1200]) {
+    scene.update(0, { z: z - roadState.originZ }, 0);
+    const triangles = populations(scene).reduce((sum, mesh) => sum + mesh.geometry.instanceCount * mesh.geometry.attributes.position.count / 3, 0);
+    assert.ok(triangles < 3_600_000, `mixed forest exceeds the per-pass geometry budget at ${z}: ${triangles}`);
+    t.diagnostic(`high-quality mixed forest at ${z} m: ${triangles} triangles/pass`);
+  }
   const geometry = new Set(), materials = new Set(), textures = new Set();
   scene.group.traverse((mesh) => {
     if (mesh.geometry) geometry.add(mesh.geometry);

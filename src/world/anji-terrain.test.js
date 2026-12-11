@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { CAR, setRoadScene } from '../config.js';
 import { roadState, setOrigin } from '../core/roadmath.js';
-import { ANJI_CHUNK, ANJI_COLUMNS, ANJI_ROW_STEP, ANJI_BAMBOO_VARIANTS,
+import { ANJI_CHUNK, ANJI_COLUMNS, ANJI_ROW_STEP, ANJI_BAMBOO_VARIANTS, ANJI_TREE_VARIANTS,
   anjiHeight, anjiSurface, anjiHabitat, anjiPopulation } from './anji-terrain.js';
 
 test('Anji terrain has a level driving corridor, a valley and asymmetric mountain ranges', () => {
@@ -208,32 +208,46 @@ test('Anji chunks produce deterministic habitat-driven plants with road clearanc
   for (const index of [-97, -20, -3, -1, 0, 1, 8, 41]) {
     const plants = anjiPopulation(index);
     assert.deepEqual(plants, anjiPopulation(index));
-    assert.ok(plants.length > 1600 && plants.length < 3400);
+    assert.ok(plants.length > 2200 && plants.length <= 4000);
     const cells = new Set();
     for (const p of plants) {
       assert.ok(p.z >= index * ANJI_CHUNK && p.z < (index + 1) * ANJI_CHUNK);
       assert.ok(Math.abs(p.u) > 6.9);
+      assert.ok(p.u >= -1600 && p.u < 1500);
       assert.ok(Math.abs(p.y - anjiSurface(p.u, p.z) + 0.04) < 1e-8);
       assert.ok(p.scale > 0 && Number.isFinite(p.du) && Number.isFinite(p.dz));
-      const variants = p.kind === 'bamboo' ? ANJI_BAMBOO_VARIANTS : p.kind === 'shrub' ? 4 : 3;
+      assert.ok(['bamboo', 'tree', 'shrub', 'rock'].includes(p.kind));
+      const variants = p.kind === 'bamboo' ? ANJI_BAMBOO_VARIANTS
+        : p.kind === 'tree' ? ANJI_TREE_VARIANTS : p.kind === 'shrub' ? 4 : 3;
       assert.ok(Number.isInteger(p.variant) && p.variant >= 0 && p.variant < variants);
       assert.ok(p.phase >= 0 && p.phase < Math.PI * 2);
       assert.ok(p.lodSeed >= 0 && p.lodSeed < 1);
+      assert.ok(p.qualitySeed >= 0 && p.qualitySeed < 1);
       const cell = `${Math.floor(p.u / 2)},${Math.floor(p.z / 2)}`;
       assert.ok(!cells.has(cell));
       cells.add(cell);
-      if (p.kind === 'bamboo') {
-        assert.ok(p.u < -13 || p.u >= 14);
-        assert.ok(p.scale >= 0.78 && p.scale < 1.3);
-        assert.ok(Math.abs(p.u) - 6 * p.scale > 6.4, `bamboo canopy over road at ${p.u}, ${p.z}`);
+      const woody = p.kind === 'bamboo' || p.kind === 'tree';
+      if (woody) {
+        const bamboo = p.kind === 'bamboo';
+        assert.ok(p.scale >= (bamboo ? 0.65 : 0.75) && p.scale < (bamboo ? 1.4 : 1.45));
+        assert.ok(p.width >= (bamboo ? 0.7 : 0.8) && p.width < (bamboo ? 1.25 : 1.2));
+        assert.ok(Math.abs(p.u) - 6 * p.scale * Math.max(1, p.width) > 6.4,
+          `${p.kind} canopy over road at ${p.u}, ${p.z}`);
+        if (bamboo) {
+          assert.ok(p.u < -13 || p.u >= 14);
+          assert.ok(p.u >= -1020 && p.u < 460);
+        } else if (p.u < 0) {
+          assert.ok(p.u <= -190, 'broad crowns must not block the foreground valley');
+          assert.ok(anjiHabitat(p.u, p.z).slope < 1.6);
+        }
       }
       if (p.u > 0 && p.kind !== 'rock') {
         const du = (anjiSurface(p.u + 1e-4, p.z) - anjiSurface(p.u - 1e-4, p.z)) / 2e-4;
         const dz = (anjiSurface(p.u, p.z + 1e-4) - anjiSurface(p.u, p.z - 1e-4)) / 2e-4;
         const roadSlope = 0.44 * Math.cos(p.z * 0.010 + 0.6) + 0.33 * Math.cos(p.z * 0.022 + 2.1);
         assert.ok(Math.hypot(du, dz - roadSlope * du) < 1.2 + 1e-7, 'no plants on steep mesh faces');
-        assert.ok(p.u - (p.kind === 'bamboo' ? 6 : 1.2) * p.scale > 6.4);
-        if (p.kind === 'bamboo') assert.ok(anjiHabitat(p.u, p.z).slope < 1.2);
+        assert.ok(p.u - (woody ? 6 * Math.max(1, p.width) : 1.2) * p.scale > 6.4);
+        if (woody) assert.ok(anjiHabitat(p.u, p.z).slope < 1.2);
       }
     }
     assert.ok(plants.filter((p) => p.kind === 'bamboo' && p.u > 14 && p.u < 95).length >= 10);
@@ -243,65 +257,116 @@ test('Anji chunks produce deterministic habitat-driven plants with road clearanc
   assert.ok(Math.max(...counts) - Math.min(...counts) > 80);
 });
 
-test('Anji dense, varied bamboo reaches the opposite bank without overflowing retained pools', (t) => {
+test('Anji natural mixed groves grow denser near the road and retain cheap distant trees within pool budgets', (t) => {
   assert.equal(ANJI_BAMBOO_VARIANTS, 6);
-  const chunks = new Map(), nearByChunk = new Map();
-  const totals = [], variants = Array(ANJI_BAMBOO_VARIANTS).fill(0);
-  let minU = Infinity, maxU = -Infinity, minScale = Infinity, maxScale = -Infinity;
-  let minClearance = Infinity;
+  assert.equal(ANJI_TREE_VARIANTS, 3);
+  const chunks = new Map(), nearByChunk = new Map(), occupied = new Set();
+  const totals = [], bambooTotals = [], treeTotals = [], nearRightTotals = [], lowlandTotals = [];
+  const variants = { bamboo: Array(ANJI_BAMBOO_VARIANTS).fill(0), tree: Array(ANJI_TREE_VARIANTS).fill(0) };
+  let minU = Infinity, maxU = -Infinity, minClearance = Infinity;
   for (let index = -30; index <= 30; index++) {
     const counts = new Map(), plants = anjiPopulation(index);
     const bamboo = plants.filter((p) => p.kind === 'bamboo');
-    totals.push(bamboo.length);
-    assert.ok(bamboo.length > 1600 && bamboo.length < 3000);
-    assert.ok(bamboo.filter((p) => p.u >= -150 && p.u < -45).length > 300);
-    assert.ok(bamboo.filter((p) => p.u >= -680 && p.u < -480).length > 100);
-    assert.ok(bamboo.filter((p) => p.u >= -850 && p.u < -680).length > 50);
-    assert.ok(bamboo.filter((p) => p.u < -850).length > 50);
-    assert.ok(bamboo.some((p) => p.u < -1000));
-    for (const group of [bamboo.filter((p) => p.u < -680), bamboo.filter((p) => p.u > 0)]) {
-      assert.equal(new Set(group.map((p) => p.variant)).size, ANJI_BAMBOO_VARIANTS);
+    const trees = plants.filter((p) => p.kind === 'tree');
+    const woody = [...bamboo, ...trees];
+    totals.push(plants.length);
+    bambooTotals.push(bamboo.length);
+    treeTotals.push(trees.length);
+    nearRightTotals.push(bamboo.filter((p) => p.u >= 14 && p.u < 95).length);
+    lowlandTotals.push(woody.filter((p) => p.u >= -150 && p.u < -45).length);
+    assert.ok(plants.length > 2200 && plants.length <= 4000, `population budget at chunk ${index}`);
+    assert.ok(bamboo.length > 1200 && bamboo.length < 3000);
+    assert.ok(trees.length > 700 && trees.length < 1200);
+    // Broadleaf crowns replace bamboo on the opposite bank without thinning its green cover.
+    assert.ok(woody.filter((p) => p.u >= -680 && p.u < -480).length > 100);
+    assert.ok(woody.filter((p) => p.u >= -850 && p.u < -680).length > 50);
+    assert.ok(woody.filter((p) => p.u < -850).length > 50);
+    assert.ok(woody.some((p) => p.u < -1000));
+    assert.equal(new Set(bamboo.filter((p) => p.u > 0).map((p) => p.variant)).size, ANJI_BAMBOO_VARIANTS);
+    for (const side of [-1, 1]) {
+      const distant = plants.filter((p) => side < 0 ? p.u < -1020 : p.u >= 460);
+      assert.ok(distant.length > 50, `retain distant cover on side ${side} at chunk ${index}`);
+      assert.ok(distant.every((p) => p.kind === 'tree'), 'far mountains must not spend high-cost bamboo instances');
+      assert.equal(new Set(distant.map((p) => p.variant)).size, ANJI_TREE_VARIANTS);
     }
     for (const plant of plants) {
+      assert.ok(plant.z >= index * ANJI_CHUNK && plant.z < (index + 1) * ANJI_CHUNK);
+      assert.ok(plant.u >= -1600 && plant.u < 1500);
+      assert.ok(Math.abs(plant.y - anjiSurface(plant.u, plant.z) + 0.04) < 1e-8);
+      assert.ok(plant.qualitySeed >= 0 && plant.qualitySeed < 1);
+      const cell = `${Math.floor(plant.u / 2)},${Math.floor(plant.z / 2)}`;
+      assert.ok(!occupied.has(cell), `duplicate 2 m cell ${cell}`);
+      occupied.add(cell);
+      assert.ok(['bamboo', 'tree', 'shrub', 'rock'].includes(plant.kind));
+      const variantCount = plant.kind === 'bamboo' ? ANJI_BAMBOO_VARIANTS
+        : plant.kind === 'tree' ? ANJI_TREE_VARIANTS : plant.kind === 'shrub' ? 4 : 3;
+      assert.ok(Number.isInteger(plant.variant) && plant.variant >= 0 && plant.variant < variantCount);
       const key = `${plant.kind}-${plant.variant}`;
       counts.set(key, (counts.get(key) || 0) + 1);
-      if (plant.kind !== 'bamboo') continue;
-      variants[plant.variant]++;
-      minU = Math.min(minU, plant.u);
-      maxU = Math.max(maxU, plant.u);
-      minScale = Math.min(minScale, plant.scale);
-      maxScale = Math.max(maxScale, plant.scale);
-      minClearance = Math.min(minClearance, Math.abs(plant.u) - 6 * plant.scale);
+      if (plant.kind !== 'bamboo' && plant.kind !== 'tree') continue;
+      const isBamboo = plant.kind === 'bamboo';
+      assert.ok(plant.scale >= (isBamboo ? 0.65 : 0.75) && plant.scale < (isBamboo ? 1.4 : 1.45));
+      assert.ok(plant.width >= (isBamboo ? 0.7 : 0.8) && plant.width < (isBamboo ? 1.25 : 1.2));
+      const clearance = Math.abs(plant.u) - 6 * plant.scale * Math.max(1, plant.width);
+      assert.ok(clearance > 6.4, `${plant.kind} canopy over road at ${plant.u}, ${plant.z}`);
+      minClearance = Math.min(minClearance, clearance);
+      variants[plant.kind][plant.variant]++;
+      if (isBamboo) {
+        assert.ok(plant.u < -13 || plant.u >= 14);
+        assert.ok(plant.u >= -1020 && plant.u < 460);
+        minU = Math.min(minU, plant.u);
+        maxU = Math.max(maxU, plant.u);
+      } else if (plant.u < 0) {
+        assert.ok(plant.u <= -190, 'broad crowns must not block the foreground valley');
+        assert.ok(anjiHabitat(plant.u, plant.z).slope < 1.6);
+      }
+      if (plant.u > 0) {
+        assert.ok(anjiHabitat(plant.u, plant.z).slope < 1.2);
+        const du = (anjiSurface(plant.u + 1e-4, plant.z) - anjiSurface(plant.u - 1e-4, plant.z)) / 2e-4;
+        const dz = (anjiSurface(plant.u, plant.z + 1e-4) - anjiSurface(plant.u, plant.z - 1e-4)) / 2e-4;
+        const roadSlope = 0.44 * Math.cos(plant.z * 0.010 + 0.6) + 0.33 * Math.cos(plant.z * 0.022 + 2.1);
+        assert.ok(Math.hypot(du, dz - roadSlope * du) < 1.2 + 1e-7, 'no plants on steep mesh faces');
+      }
     }
     chunks.set(index, counts);
     nearByChunk.set(index, bamboo.filter((p) => p.u >= -45 && p.u < -13));
   }
-  const mean = totals.reduce((sum, n) => sum + n, 0) / totals.length;
-  assert.ok(mean > 1900 && mean < 2375, `mean bamboo density ${mean}`);
-  for (const count of variants) {
-    assert.ok(count / (mean * totals.length) > 0.15 && count / (mean * totals.length) < 0.18);
+  const mean = (values) => values.reduce((sum, n) => sum + n, 0) / values.length;
+  const density = mean(totals), nearRightDensity = mean(nearRightTotals);
+  assert.ok(density > 2600 && density < 4000, `mean mixed population ${density}`);
+  assert.ok(nearRightDensity > 450, `near-right bamboo density ${nearRightDensity}, previously 236/chunk`);
+  assert.ok(mean(lowlandTotals) > 400, 'dense lowland groves must survive naturally uneven openings');
+  assert.ok(mean(treeTotals) / density > 0.2 && mean(treeTotals) / density < 0.4);
+  assert.ok(Math.max(...bambooTotals) - Math.min(...bambooTotals) > 500, 'groves must vary along the route');
+  for (const kind of ['bamboo', 'tree']) {
+    const total = variants[kind].reduce((sum, n) => sum + n, 0);
+    for (const count of variants[kind]) {
+      const share = count / total;
+      assert.ok(share > (kind === 'bamboo' ? 0.15 : 0.31) && share < (kind === 'bamboo' ? 0.18 : 0.35));
+    }
   }
-  assert.ok(minScale >= 0.78 && minScale < 0.79 && maxScale > 1.29 && maxScale < 1.3);
   assert.ok(minClearance > 6.4);
-  assert.ok(minU > -1020 && minU < -1000 && maxU < 460);
+  assert.ok(minU >= -1020 && minU < -1000 && maxU < 460 && maxU > 440);
   let maximum = 0;
-  for (let center = -23; center <= 23; center++) {
-    const pools = new Map();
-    for (let index = center - 7; index <= center + 7; index++) {
-      for (const [key, count] of chunks.get(index)) pools.set(key, (pools.get(key) || 0) + count);
-    }
-    for (const [key, count] of pools) {
-      assert.ok(count <= 8192, `${key} overflow at chunk ${center}: ${count}`);
-      maximum = Math.max(maximum, count);
+  for (const retained of [13, 14, 15]) {
+    for (let start = -30; start + retained - 1 <= 30; start++) {
+      const pools = new Map();
+      for (let index = start; index < start + retained; index++) {
+        for (const [key, count] of chunks.get(index)) pools.set(key, (pools.get(key) || 0) + count);
+      }
+      for (const [key, count] of pools) {
+        assert.ok(count < 8192, `${key} overflow retaining ${retained} chunks from ${start}: ${count}`);
+        maximum = Math.max(maximum, count);
+      }
     }
   }
-  // Even full 6 m scaled canopies must leave occasional sightlines through the near-left grove.
+  // Full canopies, including independent width, must retain the original long left-side sightlines.
   let open = 0, run = 0, longestOpening = 0, samples = 0;
   for (let z = -5800; z <= 5800; z += 4) {
     const index = Math.floor(z / ANJI_CHUNK);
     const near = [index - 1, index, index + 1].flatMap((i) => nearByChunk.get(i));
     samples++;
-    if (near.every((p) => Math.abs(p.z - z) > 6 * p.scale)) {
+    if (near.every((p) => Math.abs(p.z - z) > 6 * p.scale * Math.max(1, p.width))) {
       open++;
       run += 4;
       longestOpening = Math.max(longestOpening, run);
@@ -309,28 +374,90 @@ test('Anji dense, varied bamboo reaches the opposite bank without overflowing re
   }
   assert.ok(open > samples * 0.03 && open < samples * 0.18, 'balance dense groves and near-left canopy openings');
   assert.ok(longestOpening >= 20, 'clearings should span several mesh rows, not tiny random holes');
-  t.diagnostic(`bamboo/chunk ${Math.min(...totals)}–${Math.max(...totals)}, mean ${mean.toFixed(2)} `
-    + `(${(mean / 949.4098360655738).toFixed(2)}x prior density); lateral bounds ${minU.toFixed(2)}–${maxU.toFixed(2)} m; `
-    + `scale ${minScale.toFixed(5)}–${maxScale.toFixed(5)}, canopy clearance ${minClearance.toFixed(6)} m; `
-    + `maximum uncropped per-variant pool ${maximum}/8192; near-left canopy openings ${open}/${samples}, longest ${longestOpening} m`);
+  t.diagnostic(`objects/chunk ${Math.min(...totals)}–${Math.max(...totals)}, mean ${density.toFixed(2)}; `
+    + `bamboo ${Math.min(...bambooTotals)}–${Math.max(...bambooTotals)}, trees ${Math.min(...treeTotals)}–${Math.max(...treeTotals)}; `
+    + `near-right bamboo mean ${nearRightDensity.toFixed(2)} (${(nearRightDensity / 236).toFixed(2)}x prior); `
+    + `canopy clearance ${minClearance.toFixed(6)} m; maximum 13–15-chunk per-kind/variant pool ${maximum}/8192; `
+    + `near-left canopy openings ${open}/${samples}, longest ${longestOpening} m`);
 });
 
-test('Anji phase-based quality levels retain nested deterministic populations and all six bamboo variants', () => {
+test('Anji foliage has independent size and quality randomness and genuinely uneven spatial density', (t) => {
+  const groups = { bamboo: [], tree: [] }, windows = Array(61 * ANJI_CHUNK / 10).fill(0);
+  let outsideMiddle = 0, nearRight = 0;
+  for (let index = -30; index <= 30; index++) {
+    for (const plant of anjiPopulation(index)) {
+      if (plant.kind !== 'bamboo' && plant.kind !== 'tree') continue;
+      groups[plant.kind].push(plant);
+      if (plant.kind !== 'bamboo' || plant.u < 14 || plant.u >= 95) continue;
+      windows[Math.floor((plant.z + 30 * ANJI_CHUNK) / 10)]++;
+      const step = plant.u < 45 ? 3.1 : 4.5;
+      const fraction = plant.z / step - Math.floor(plant.z / step);
+      if (fraction < 0.35 || fraction > 0.65) outsideMiddle++;
+      nearRight++;
+    }
+  }
+  const correlation = (plants, x, y) => {
+    const mx = plants.reduce((sum, p) => sum + x(p), 0) / plants.length;
+    const my = plants.reduce((sum, p) => sum + y(p), 0) / plants.length;
+    let covariance = 0, vx = 0, vy = 0;
+    for (const p of plants) {
+      const dx = x(p) - mx, dy = y(p) - my;
+      covariance += dx * dy;
+      vx += dx * dx;
+      vy += dy * dy;
+    }
+    assert.ok(vx > 0 && vy > 0, 'random channels must not be constant');
+    return covariance / Math.sqrt(vx * vy);
+  };
+  const correlations = [];
+  for (const kind of ['bamboo', 'tree']) {
+    const plants = groups[kind], bamboo = kind === 'bamboo';
+    const sizeCorrelation = correlation(plants, (p) => p.scale, (p) => p.width);
+    assert.ok(Math.abs(sizeCorrelation) < 0.04, `${kind} height and width correlation ${sizeCorrelation}`);
+    assert.ok(Math.abs(correlation(plants, (p) => p.qualitySeed, (p) => p.phase)) < 0.04,
+      `${kind} density selection must not be coupled to animation phase`);
+    assert.ok(Math.abs(correlation(plants, (p) => p.qualitySeed, (p) => p.lodSeed)) < 0.04,
+      `${kind} quality and LOD seeds must be independent`);
+    const minScale = bamboo ? 0.65 : 0.75, scaleRange = bamboo ? 0.75 : 0.7;
+    const minWidth = bamboo ? 0.7 : 0.8, widthRange = bamboo ? 0.55 : 0.4;
+    for (const [field, min, range] of [['scale', minScale, scaleRange], ['width', minWidth, widthRange]]) {
+      const bins = Array(5).fill(0);
+      for (const plant of plants) bins[Math.floor((plant[field] - min) / range * bins.length)]++;
+      for (const count of bins) assert.ok(count / plants.length > 0.18 && count / plants.length < 0.22);
+    }
+    correlations.push(`${kind} height/width r=${sizeCorrelation.toFixed(4)}`);
+  }
+  const mean = windows.reduce((sum, n) => sum + n, 0) / windows.length;
+  const variance = windows.reduce((sum, n) => sum + (n - mean) ** 2, 0) / windows.length;
+  // A jittered but uniformly stocked grid has much less variation than naturally patchy groves.
+  assert.ok(variance / mean > 1.5 && variance / mean < 20, `10 m density variance/mean ${variance / mean}`);
+  assert.ok(outsideMiddle / nearRight > 0.55 && outsideMiddle / nearRight < 0.85,
+    'positions must not stay confined to the narrow middle of planting rows');
+  t.diagnostic(`${correlations.join('; ')}; 10 m density variance/mean ${(variance / mean).toFixed(2)}; `
+    + `${(100 * outsideMiddle / nearRight).toFixed(2)}% outside the middle 30% of planting rows`);
+});
+
+test('Anji qualitySeed levels retain nested deterministic mixed populations independently of phase', () => {
   const tau = Math.PI * 2;
+  const withoutPhase = (items) => items.map(({ phase, ...plant }) => plant);
   for (const index of [-30, -3, 0, 8, 30]) {
     const plants = anjiPopulation(index), regenerated = anjiPopulation(index);
     const foliage = plants.filter((p) => p.kind !== 'rock');
+    const rephased = [0, tau - 1e-9].map((phase) => plants.map((p) => ({ ...p, phase })));
+    assert.ok(plants.every((p) => p.qualitySeed >= 0 && p.qualitySeed < 1));
     let previous = [];
     for (const detail of [0.68, 0.84, 0.94, 1]) {
-      const select = (items) => items.filter((p) => p.kind === 'rock' || p.phase / tau <= detail);
+      const select = (items) => items.filter((p) => p.kind === 'rock' || p.qualitySeed <= detail);
       const selected = select(plants), selectedSet = new Set(selected);
       assert.deepEqual(selected, select(regenerated));
+      for (const items of rephased) assert.deepEqual(withoutPhase(select(items)), withoutPhase(selected));
       assert.ok(previous.every((p) => selectedSet.has(p)), 'higher quality must not replace existing plants');
       assert.ok(plants.filter((p) => p.kind === 'rock').every((p) => selectedSet.has(p)));
       assert.ok(Math.abs(selected.filter((p) => p.kind !== 'rock').length / foliage.length - detail) < 0.035);
-      for (const group of [selected.filter((p) => p.kind === 'bamboo'),
-        selected.filter((p) => p.kind === 'bamboo' && p.u < -680)]) {
-        assert.equal(new Set(group.map((p) => p.variant)).size, ANJI_BAMBOO_VARIANTS);
+      assert.equal(new Set(selected.filter((p) => p.kind === 'bamboo').map((p) => p.variant)).size, ANJI_BAMBOO_VARIANTS);
+      for (const group of [selected.filter((p) => p.kind === 'tree'),
+        selected.filter((p) => p.kind === 'tree' && (p.u < -1020 || p.u >= 460))]) {
+        assert.equal(new Set(group.map((p) => p.variant)).size, ANJI_TREE_VARIANTS);
       }
       previous = selected;
     }

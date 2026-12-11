@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { createSky } from './sky.js';
 import { G } from '../core/globals.js';
 import { COMMON } from '../shaders/common.js';
+import { METEOR_SKY } from './meteors.js';
+import { readFileSync } from 'node:fs';
 
 function dispose(sky) {
   sky.geometry.dispose();
@@ -226,6 +228,37 @@ test('Meili galaxy uses a stable spherical frame crossing the forward cockpit vi
     assert.match(optional[1], /meiliStarLayer\(/);
   }
   dispose(sky);
+});
+
+test('meteors share the sky depth and appear only in the Meili night branch', () => {
+  const sky = createSky();
+  const other = createSky();
+  try {
+    assert.equal(typeof sky.updateMeteors, 'function');
+    assert.ok(sky.material.fragmentShader.includes(METEOR_SKY));
+    for (const name of ['uMeteorHeads', 'uMeteorTangents', 'uMeteorShapes']) {
+      assert.equal(sky.material.uniforms[name].value.length, 7);
+      assert.notEqual(sky.material.uniforms[name].value, other.material.uniforms[name].value);
+    }
+    const main = shaderBlock(sky.material.fragmentShader, 'void main()');
+    const branch = shaderBlock(main, 'if (uMeili > 0.5)');
+    const night = shaderBlock(branch, 'if (nightWeight > 0.0)');
+    assert.equal((main.match(/meiliMeteors\(/g) ?? []).length, 1);
+    assert.match(night, /if \(uMeteorCount > 0\) col \+= meiliMeteors\(d, meiliPixelWidth\) \* nightWeight/);
+    assert.ok(branch.indexOf('meiliMeteors(') < branch.indexOf('float snowVeil'), 'snow veil must attenuate meteor light');
+    const now = new Date(2026, 11, 10, 21, 5).getTime();
+    sky.updateMeteors(now, true);
+    assert.equal(sky.material.uniforms.uMeteorCount.value, 1);
+    sky.updateMeteors(now + 100, false);
+    assert.equal(sky.material.uniforms.uMeteorCount.value, 0);
+    assert.equal(other.material.uniforms.uMeteorCount.value, 0);
+    const source = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
+    assert.match(source, /sky\.updateMeteors\(Date\.now\(\), env\.isMeili && env\.meiliTime === 'night'\)/);
+    assert.ok(source.indexOf('env.update(dt)') < source.indexOf('sky.updateMeteors(Date.now()'));
+  } finally {
+    dispose(sky);
+    dispose(other);
+  }
 });
 
 test('Meili stars use bounded hashed neighborhoods and angular filtering for low-res/mirror targets', () => {

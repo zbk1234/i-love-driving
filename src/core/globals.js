@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+export const TRAFFIC_LIGHTS = 8;
+
 // 所有外景材质共享的 uniform。材质里直接引用这些对象，改一处全部生效。
 export const G = {
   uTime: { value: 0 },
@@ -29,6 +31,11 @@ export const G = {
   uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
   uHeadColor: { value: new THREE.Color(0, 0, 0) },
   uHighBeam: { value: 0 },
+
+  uTrafficHeadCount: { value: 0 },
+  uTrafficHeadPos: { value: Array.from({ length: TRAFFIC_LIGHTS }, () => new THREE.Vector4()) },
+  uTrafficHeadDir: { value: Array.from({ length: TRAFFIC_LIGHTS }, () => new THREE.Vector2(0, -1)) },
+  uTrafficHeadColor: { value: Array.from({ length: TRAFFIC_LIGHTS }, () => new THREE.Color(0, 0, 0)) },
 
   uFlash: { value: 0 },
   uFlashDir: { value: new THREE.Vector2(1, 0) },

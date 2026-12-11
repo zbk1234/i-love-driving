@@ -1,6 +1,7 @@
 export const ANJI_CHUNK = 200;
 export const ANJI_ROW_STEP = 4;
 export const ANJI_BAMBOO_VARIANTS = 6;
+export const ANJI_TREE_VARIANTS = 3;
 export const ANJI_COLUMNS = Object.freeze([
   -2600, -2100, -1660, -1370, -1130, -935, -775, -640, -530, -440, -365, -305,
   -255, -215, -180, -150, -125, -105, -88, -74, -63, -54, -46, -39, -33, -28,
@@ -128,52 +129,94 @@ export function anjiHabitat(u, z) {
   const bamboo = (0.35 + grove * 0.65) * (0.6 + moisture * 0.4)
     * (u > 0 ? (1 - smooth(0.55, 1.2, slope)) * smooth(12, 22, u)
       : 1 - smooth(1.0, 2.6, slope));
-  return { bamboo, rock, moisture, slope, du, dz };
+  const tree = smooth(0.3, 0.76, fbm(u / 150 + 17, z / 230, 4829))
+    * (0.65 + moisture * 0.35) * (1 - smooth(0.65, u > 0 ? 1.2 : 1.6, slope));
+  return { bamboo, tree, grove, rock, moisture, slope, du, dz };
 }
 
 export function anjiPopulation(index) {
   const start = index * ANJI_CHUNK, end = start + ANJI_CHUNK;
   const result = [];
   const occupied = new Set();
+  const limit = 4000;
   const bands = [
-    [-45, -13, 3.1, 0x1643], [-150, -45, 4.8, 0x3541],
+    [-45, -13, 3.8, 0x1643], [-150, -45, 5.6, 0x3541],
     [-380, -150, 8, 0x6157], [-680, -380, 11, 0x6163],
-    [-1020, -680, 16, 0x6173], [14, 45, 4.5, 0x7163],
-    [45, 95, 7, 0x7177], [95, 460, 11, 0x7183],
+    [-1020, -680, 16, 0x6173], [14, 45, 3.1, 0x7163],
+    [45, 95, 4.5, 0x7177], [95, 460, 11, 0x7183],
   ];
+  function openingAt(u, z) {
+    // Keep the original absolute-coordinate rhythm of near-left cliff openings.
+    return u < 0 ? smooth(0.55, 0.72, noise(z / 95, 7.6, 2977))
+      * (1 - smooth(45, 95, -u)) : 0;
+  }
   function place(kind, u, z, rnd, habitat) {
-    const scale = kind === 'bamboo' ? 0.78 + rnd(5) * 0.52
-      : kind === 'rock' ? 0.65 + rnd(5) * 1.25 : 0.65 + rnd(5) * 0.55;
-    // Every LOD has at most a 6 m footprint before scaling, on either side of the road.
-    if (kind === 'bamboo' && Math.abs(u) - 6 * scale <= 6.4) return;
+    // Warped rows and companion plants are owned by their final half-open chunk.
+    if (z < start || z >= end || result.length >= limit) return;
+    const scale = kind === 'bamboo' ? 0.65 + rnd(5) * 0.75
+      : kind === 'tree' ? 0.75 + rnd(5) * 0.7
+        : kind === 'rock' ? 0.65 + rnd(5) * 1.25 : 0.65 + rnd(5) * 0.55;
+    const width = kind === 'bamboo' ? 0.7 + rnd(11) * 0.55
+      : kind === 'tree' ? 0.8 + rnd(11) * 0.4 : 1;
+    if (kind === 'bamboo' || kind === 'tree') {
+      // All LODs share a 6 m base-radius budget, including independent width variation.
+      if (Math.abs(u) - 6 * scale * Math.max(1, width) <= 6.4) return;
+      if (u > 0 && (habitat.slope >= 1.2 || !woodedSurface(u, z))) return;
+      // Broad crowns belong beyond the foreground valley, never in its viewing window.
+      if (kind === 'tree' && u < 0 && (u > -190 || habitat.slope >= 1.6)) return;
+    }
     const cell = `${Math.floor(u / 2)},${Math.floor(z / 2)}`;
     if (occupied.has(cell)) return;
     occupied.add(cell);
-    const variants = kind === 'bamboo' ? ANJI_BAMBOO_VARIANTS : kind === 'shrub' ? 4 : 3;
+    const variants = kind === 'bamboo' ? ANJI_BAMBOO_VARIANTS
+      : kind === 'tree' ? ANJI_TREE_VARIANTS : kind === 'shrub' ? 4 : 3;
     result.push({ kind, variant: Math.floor(rnd(6) * variants), u, z,
-      y: anjiSurface(u, z) - 0.04, scale, yaw: rnd(7) * TAU,
+      y: anjiSurface(u, z) - 0.04, scale, width, yaw: rnd(7) * TAU,
       tint: 0.8 + rnd(8) * 0.32, phase: rnd(9) * TAU, lodSeed: rnd(10),
-      du: habitat.du, dz: habitat.dz,
+      qualitySeed: rnd(12), du: habitat.du, dz: habitat.dz,
     });
   }
-  for (const [min, max, step, seed] of bands) {
-    for (let row = Math.floor(start / step); row < Math.ceil(end / step); row++) {
+  function populateBand(min, max, step, seed, distant = false) {
+    // Include source rows outside this chunk so displaced companions never vanish at seams.
+    const halo = step * 0.3 + (distant ? 0 : 5);
+    for (let row = Math.floor((start - halo) / step); row < Math.ceil((end + halo) / step); row++) {
       for (let col = 0; col < Math.ceil((max - min) / step); col++) {
         const rnd = (channel) => hash(col, row, seed + channel * 1013);
-        const z = (row + 0.15 + 0.7 * rnd(0)) * step;
-        if (z < start || z >= end) continue;
         const x0 = min + col * step;
-        const u = x0 + (0.2 + 0.6 * rnd(1)) * Math.min(step, max - x0);
+        const baseU = x0 + rnd(1) * Math.min(step, max - x0);
+        const baseZ = (row + rnd(0)) * step;
+        const u = Math.max(min, Math.min(max - 0.000001, baseU
+          + (noise(baseU / 38, baseZ / 67, seed + 401) - 0.5) * step * 0.5));
+        const z = baseZ + (noise(baseU / 43 + 9, baseZ / 71, seed + 409) - 0.5) * step * 0.55;
+        if (z < start - 5 || z >= end + 5) continue;
         const habitat = anjiHabitat(u, z);
-        // Absolute-coordinate clearings break up the near-left screen, not the distant groves.
-        const opening = u < 0 ? smooth(0.55, 0.72, noise(z / 95, 7.6, 2977))
-          * (1 - smooth(45, 95, -u)) : 0;
-        const chance = u < 0 ? (0.12 + 0.86 * habitat.bamboo) * (1 - 0.96 * opening)
-          : 0.94 * habitat.bamboo;
-        if (rnd(2) < chance && (u < 0 || woodedSurface(u, z))) place('bamboo', u, z, rnd, habitat);
+        const opening = openingAt(u, z);
+        const chance = distant ? 0.55 + 0.35 * habitat.tree
+          : u < 0 ? (0.12 + 0.86 * habitat.bamboo) * (1 - 0.96 * opening)
+            : Math.min(0.98, habitat.bamboo * (1.08 + 0.16 * habitat.grove));
+        if (rnd(2) >= chance) continue;
+        const treeChance = u > 0
+          ? (0.04 + 0.14 * habitat.tree) * smooth(22, 40, u)
+            + smooth(95, 380, u) * (0.52 + 0.22 * habitat.tree)
+          : u <= -190 ? 0.08 + 0.22 * habitat.tree
+            + smooth(300, 680, -u) * 0.64 : 0;
+        const kind = distant || rnd(3) < treeChance ? 'tree' : 'bamboo';
+        place(kind, u, z, rnd, habitat);
+        if (!distant && kind === 'bamboo' && Math.abs(u) < 150
+          && rnd(13) < (0.1 + 0.16 * habitat.grove) * (1 - opening)) {
+          const companion = (channel) => hash(col, row, seed + 0x5f356 + channel * 1013);
+          const angle = companion(0) * TAU, radius = 1.8 + companion(1) * 2.8;
+          const cu = u + Math.cos(angle) * radius, cz = z + Math.sin(angle) * radius;
+          if (cu < min || cu >= max || cz < start || cz >= end) continue;
+          const nearby = anjiHabitat(cu, cz);
+          if (companion(2) < nearby.bamboo * (1 - 0.96 * openingAt(cu, cz))) {
+            place('bamboo', cu, cz, companion, nearby);
+          }
+        }
       }
     }
   }
+  for (const band of bands) populateBand(...band);
   for (const side of [-1, 1]) {
     const min = side < 0 ? 6.9 : 9;
     const max = side < 0 ? 29 : 100;
@@ -181,10 +224,10 @@ export function anjiPopulation(index) {
     for (let row = Math.floor(start / step); row < Math.ceil(end / step); row++) {
       for (let col = 0; col < Math.ceil((max - min) / step); col++) {
         const rnd = (channel) => hash(col, row, 0x2873 + side * 331 + channel * 1013);
-        const z = (row + 0.2 + 0.6 * rnd(0)) * step;
+        const z = (row + rnd(0)) * step;
         if (z < start || z >= end) continue;
         const x0 = min + col * step;
-        const u = side * (x0 + (0.2 + 0.6 * rnd(1)) * Math.min(step, max - x0));
+        const u = side * (x0 + rnd(1) * Math.min(step, max - x0));
         const habitat = anjiHabitat(u, z);
         if (rnd(2) < 0.025 + habitat.rock * 0.2 && habitat.slope < 2.6) {
           place('rock', u, z, rnd, habitat);
@@ -195,5 +238,7 @@ export function anjiPopulation(index) {
       }
     }
   }
+  populateBand(460, 1500, 25, 0x7193, true);
+  populateBand(-1600, -1020, 26, 0x6181, true);
   return result;
 }

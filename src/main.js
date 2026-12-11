@@ -158,7 +158,6 @@ async function main() {
   const input = new Input({ enabled: false });
   if (params.has('manual')) vehicle.setAuto(false);
   if (params.has('wiper')) wipers.mode = params.get('wiper');
-  traffic.reset(vehicle);
   let qualityKey = 'low';
   const sceneKeys = ['city', 'desert', 'anji', 'meili'];
   const sceneWipers = { city: wipers.mode, desert: 'off', anji: 'auto', meili: 'off' };
@@ -499,6 +498,7 @@ async function main() {
     time += dt;
     G.uTime.value = time;
     env.update(dt);
+    sky.updateMeteors(Date.now(), env.isMeili && env.meiliTime === 'night');
     const speedBefore = vehicle.speed;
     vehicle.update(dt, input, traffic);
 
@@ -785,7 +785,7 @@ async function main() {
     }
   }
 
-  Object.assign(debug, { renderer, world, cabinScene, camera, vehicle, traffic, env, wipers, pipeline, audio, G, simulate, render, setQuality, dropSims, driverWin, hud, snow, setDrivingScene });
+  Object.assign(debug, { renderer, world, cabinScene, camera, vehicle, traffic, env, wipers, pipeline, audio, G, simulate, render, setQuality, dropSims, driverWin, hud, snow, sky, setDrivingScene });
   preview();
   return { start, preview };
 }
