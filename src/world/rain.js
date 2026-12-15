@@ -29,6 +29,7 @@ export function createRain(count = 7000) {
       uStreak: { value: new THREE.Vector3(0, -0.2, 0) }, // 一帧曝光时间内相对相机划过的位移
       uCarPos: { value: new THREE.Vector3() },
       uCarFwd: { value: new THREE.Vector2(0, -1) },
+      uCenterY: { value: 2.5 }, // 盒子中心比相机高多少；无人机视角里相机在高空，要往下挪才罩得住车
       uAmount: { value: 1 },
     },
     vertexShader: /* glsl */ `
@@ -40,11 +41,12 @@ export function createRain(count = 7000) {
       uniform vec3 uStreak;
       uniform vec3 uCarPos;
       uniform vec2 uCarFwd;
+      uniform float uCenterY;
       uniform float uAmount;
       varying float vSide;
       varying vec3 vCol;
       void main() {
-        vec3 center = cameraPosition + vec3(uCarFwd.x, 0.0, uCarFwd.y) * 9.0 + vec3(0.0, 2.5, 0.0);
+        vec3 center = cameraPosition + vec3(uCarFwd.x, 0.0, uCarFwd.y) * 9.0 + vec3(0.0, uCenterY, 0.0);
         vec3 p = aSeed.xyz * uBox + uOff;
         vec3 rel = mod(p - center + uBox * 0.5, uBox) - uBox * 0.5;
         vec3 head = center + rel;

@@ -25,6 +25,7 @@ import { Vehicle } from './car/vehicle.js';
 import { loadCarModel } from './car/model.js';
 import { createCabin } from './car/cabin.js';
 import { createExterior } from './car/exterior.js';
+import { createDroneExterior, DroneCamera } from './car/drone.js';
 import { Wipers, WIPER_LABELS } from './car/wipers.js';
 import { createDropSims, edgeFlow } from './car/dropsim.js';
 import { createMirrors } from './car/mirrors.js';
@@ -103,7 +104,8 @@ async function main() {
   world.add(snow.mesh);
 
   const carGroup = new THREE.Group(); // 自车外部（车身、雨刮、外后视镜）
-  carGroup.add(createExterior(model));
+  const exteriorShell = createExterior(model);
+  carGroup.add(exteriorShell);
   const wipers = new Wipers();
   carGroup.add(wipers.group);
   world.add(carGroup);
@@ -156,6 +158,23 @@ async function main() {
   const vehicle = new Vehicle();
   const env = new Environment(params.get('t') || undefined, params.has('rain') ? clamp(Number(params.get('rain')), 0, 3) : 2);
   const input = new Input({ enabled: false });
+  // 无人机视角：整车模型 + 贴地阴影（驾驶位时都藏着），相机由 DroneCamera 接管
+  const drone = createDroneExterior(model);
+  drone.setVisible(false);
+  carGroup.add(drone.group);
+  world.add(drone.shadow);
+  const droneCamera = new DroneCamera(camera, input);
+  function toggleDrone() {
+    const on = !droneCamera.active;
+    droneCamera.setActive(on, vehicle.yaw);
+    drone.setVisible(on);
+    exteriorShell.visible = !on;
+    mirrors.exterior.visible = !on;
+    rain.material.uniforms.uCenterY.value = on ? -3 : 2.5;
+    guide.toggleButton.hidden = on; // 操作指引是驾驶舱里的东西，无人机视角下收起来
+    if (on) guide.show(false);
+    toast(on ? '无人机视角：开 · 鼠标环绕 · G 回到驾驶位' : '无人机视角：关 · 回到驾驶位', 3200);
+  }
   if (params.has('manual')) vehicle.setAuto(false);
   if (params.has('wiper')) wipers.mode = params.get('wiper');
   let qualityKey = 'low';
@@ -307,11 +326,12 @@ async function main() {
     'P         音乐播放 / 暂停（开局 N 秒后自动播放内置曲目）',
     'N / [ ]   下一首 / 音乐音量，O 或拖进窗口添加更多',
     'C         操作指引线 显示/隐藏',
+    'G         无人机视角 开/关（车顶高空第三人称，鼠标环绕）',
     'M         静音      H  关闭帮助',
   ].join('\n');
   const guide = new DrivingGuide(model, hud.center);
   function toggleGuide() {
-    if (!started) return;
+    if (!started || droneCamera.active) return; // 指引线标的是驾驶舱里的东西，无人机视角下没有意义
     helpEl.hidden = true;
     guide.show(!guide.visible);
   }
@@ -397,6 +417,9 @@ async function main() {
         break;
       case 'KeyC':
         toggleGuide();
+        break;
+      case 'KeyG':
+        toggleDrone();
         break;
       case 'KeyH':
         helpEl.hidden = !helpEl.hidden;
@@ -560,12 +583,16 @@ async function main() {
     euler.set(lookPitch, lookYaw, 0);
     camera.quaternion.copy(carQuat).multiply(tmpQ.setFromEuler(euler));
     camera.updateMatrixWorld();
+    // 无人机视角：相机改由跟拍相机接管
+    droneCamera.update(dt, vehicle);
+    drone.update(dt, vehicle);
 
     // ---- 大灯
     G.uHeadPos.value.set(0, CAR.HEAD_Y, CAR.HEAD_Z).applyMatrix4(carMatrix);
     G.uHeadDir.value.copy(carFwd).add(tmpV.set(0, -0.018, 0)).normalize();
     G.uHeadColor.value.setRGB(0.93, 0.96, 1.0).multiplyScalar(env.cur.head);
     G.uHighBeam.value += ((highBeam ? 1 : 0) - G.uHighBeam.value) * Math.min(1, dt * 10);
+    drone.setBrake(vehicle.braking);
 
     traffic.update(dt, { z: vehicle.z, u: vehicle.u, speed: vehicle.speed }, camera.position);
 
@@ -631,7 +658,8 @@ async function main() {
     cabin.passengerDog.update(dt);
     pendant.update(dt, { accel: dt > 0 ? (vehicle.speed - speedBefore) / dt : 0, latAcc: vehicle.latAcc, speed: vehicle.speed }, carQuat);
     // HUD 和仪表屏一样跟着昼夜调亮度：白天要亮很多才压得住外景；角色的视线跟着鼠标
-    hud.update(dt, 0.55 * env.cur.screens, input.look, camera, cabin.group.matrixWorld);
+    // 无人机视角里车内不画，这几块画布也不用更新
+    if (!droneCamera.active) hud.update(dt, 0.55 * env.cur.screens, input.look, camera, cabin.group.matrixWorld);
 
     // ---- 方向盘（约 14:1 的转向比）
     cabin.wheel.rotation.z = vehicle.steer * 14;
@@ -691,8 +719,10 @@ async function main() {
       range: vehicle.range,
       cars: traffic.same,
     };
-    cabin.cluster.update(dt, dash);
-    cabin.screen.update(dt, dash);
+    if (!droneCamera.active) {
+      cabin.cluster.update(dt, dash);
+      cabin.screen.update(dt, dash);
+    }
 
     audio.update({
       speed: v,
@@ -710,7 +740,7 @@ async function main() {
   }
 
   function render() {
-    if (!env.isDry) dropSims.render();
+    if (!env.isDry && !droneCamera.active) dropSims.render();
     pipeline.render({
       world,
       cabin: cabinScene,
@@ -721,6 +751,7 @@ async function main() {
       bgMaterial: cabin.matBg,
       exposure: env.cur.exposure,
       bloom: env.cur.bloom,
+      exterior: droneCamera.active,
     });
   }
 
@@ -785,7 +816,7 @@ async function main() {
     }
   }
 
-  Object.assign(debug, { renderer, world, cabinScene, camera, vehicle, traffic, env, wipers, pipeline, audio, G, simulate, render, setQuality, dropSims, driverWin, hud, snow, sky, setDrivingScene });
+  Object.assign(debug, { renderer, world, cabinScene, camera, vehicle, traffic, env, wipers, pipeline, audio, G, simulate, render, setQuality, dropSims, driverWin, hud, snow, sky, setDrivingScene, drone, droneCamera, toggleDrone });
   preview();
   return { start, preview };
 }

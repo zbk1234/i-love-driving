@@ -5,6 +5,7 @@ import { CAR, CAN, DASHBOARD_ROBOT, DASHBOARD_DOG, PASSENGER_DOG, PENDANT } from
 // 读入车模，转到车体局部坐标（车头朝 -Z，原点在轴距中心的地面），再按用途把零件分拣好：
 //   body      车身 + 内饰（车内场景用）
 //   wheel     方向盘（要能转）
+//   roadWheels 四个车轮（驾驶位看不到，无人机视角用）
 //   screens   主驾仪表屏、中控屏（换成实时画的贴图）
 //   glass     全部车窗（换成雨滴着色器）
 //   mirrors   三面后视镜的镜片（换成真的反射）
@@ -23,8 +24,8 @@ const NODES_GLASS = new Map([
 ]);
 // 方向盘：轮缘、轮辐、中间的饰板和按键（后面那根横着的拨杆座不跟着转）
 const NODES_WHEEL = new Set(['Dash002', 'Dash015', 'Dash019', 'Dash020']);
-// 四个车轮整个在车身底下，车内车外都看不到
-const SKIP = (node) => node.startsWith('Wheel');
+// 四个车轮整个在车身底下，从驾驶位怎么转头都看不到
+const ROAD_WHEEL = (node) => node.startsWith('Wheel');
 const MAT_MIRROR = 'Mirror';
 // 两块屏共用一个材质、一张贴图：按左右位置分开，主驾那块在方向盘后面
 const MAT_SCREEN = 'Display';
@@ -42,17 +43,17 @@ export async function loadCarModel() {
   root.position.set(...OFFSET);
   root.updateMatrixWorld(true);
 
-  const model = { body: [], wheel: [], screens: {}, glass: null, mirrors: null };
+  const model = { body: [], wheel: [], roadWheels: [], screens: {}, glass: null, mirrors: null };
   const glass = [];
   const mirrors = [];
   root.traverse((o) => {
     if (!o.isMesh) return;
     const node = o.parent === root ? o.name : o.parent.name;
-    if (SKIP(node)) return;
     const geometry = o.geometry;
     geometry.applyMatrix4(o.matrixWorld);
     const part = { geometry, material: o.material, name: o.material.name, node };
-    if (NODES_GLASS.has(node)) glass.push({ geometry, side: NODES_GLASS.get(node), movable: node === 'DoorFrLeft002' });
+    if (ROAD_WHEEL(node)) model.roadWheels.push(part);
+    else if (NODES_GLASS.has(node)) glass.push({ geometry, side: NODES_GLASS.get(node), movable: node === 'DoorFrLeft002' });
     else if (part.name === MAT_MIRROR) mirrors.push(geometry);
     else if (part.name === MAT_SCREEN) Object.assign(model.screens, splitScreens(geometry));
     else if (NODES_WHEEL.has(node)) model.wheel.push(part);

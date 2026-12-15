@@ -7,6 +7,7 @@ export class Input {
     this.enabled = enabled;
     this.keys = new Set();
     this.look = { x: 0, y: 0 };
+    this.pointerOut = false; // 鼠标/手指已经离开窗口，look 被清零
     this.onPress = null;
 
     window.addEventListener('keydown', (e) => {
@@ -21,6 +22,7 @@ export class Input {
 
     const move = (x, y) => {
       if (!this.enabled) return;
+      this.pointerOut = false;
       this.look.x = Math.max(-1, Math.min(1, (x / window.innerWidth) * 2 - 1));
       this.look.y = Math.max(-1, Math.min(1, -((y / window.innerHeight) * 2 - 1)));
     };
@@ -28,11 +30,13 @@ export class Input {
     document.addEventListener('mouseleave', () => {
       this.look.x = 0;
       this.look.y = 0;
+      this.pointerOut = true;
     });
     window.addEventListener('touchmove', (e) => move(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
     window.addEventListener('touchend', () => {
       this.look.x = 0;
       this.look.y = 0;
+      this.pointerOut = true;
     });
   }
 

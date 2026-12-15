@@ -9,6 +9,7 @@ import { G } from './globals.js';
 //   5. 车内：玻璃网格采样第 3/4 步的结果并叠加水珠，再画内饰
 //   6. 泛光 + 色调映射
 //   7. FXAA 抗锯齿 + 胶片颗粒，输出到屏幕
+// 无人机视角（exterior）下整车都在外景里：跳过 1、4、5，外景直接画进最终画面。
 
 const fsGeo = new THREE.BufferGeometry();
 fsGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
@@ -267,12 +268,12 @@ export class Pipeline {
     this._t = now;
   }
 
-  render({ world, cabin, camera, mirrors, roadMaterial, glassMaterials, bgMaterial, exposure, bloom }) {
+  render({ world, cabin, camera, mirrors, roadMaterial, glassMaterials, bgMaterial, exposure, bloom, exterior = false }) {
     const r = this.renderer;
     const ru = roadMaterial.uniforms;
     this.frame++;
     // 外景里离眼睛最近的东西（雨刮、引擎盖）也有半米多远，把近裁剪面推远可以大幅提高远处的深度精度
-    camera.near = 0.4;
+    camera.near = exterior ? 1 : 0.4;
     camera.updateProjectionMatrix();
     if (this.prof) {
       this._sync();
@@ -282,14 +283,16 @@ export class Pipeline {
     // ---- 1. 后视镜（开头几帧全部画一遍，之后每帧轮一面）
     ru.uReflOn.value = 0;
     const pixelAngle = G.uPixelAngle.value;
-    for (let i = 0; i < mirrors.length; i++) {
-      if (this.frame > 4 && this.frame % mirrors.length !== i) continue;
-      const m = mirrors[i];
-      G.uPixelAngle.value = m.pixelAngle;
-      r.setRenderTarget(m.target);
-      r.render(world, m.camera);
+    if (!exterior) {
+      for (let i = 0; i < mirrors.length; i++) {
+        if (this.frame > 4 && this.frame % mirrors.length !== i) continue;
+        const m = mirrors[i];
+        G.uPixelAngle.value = m.pixelAngle;
+        r.setRenderTarget(m.target);
+        r.render(world, m.camera);
+      }
+      G.uPixelAngle.value = pixelAngle;
     }
-    G.uPixelAngle.value = pixelAngle;
 
     this._mark('mirror');
 
@@ -313,34 +316,43 @@ export class Pipeline {
     this._mark('reflBlur');
 
     // ---- 3. 外景
-    r.setRenderTarget(this.rtScene);
-    r.render(world, camera);
-    this._mark('world');
+    if (exterior) {
+      // 无人机视角：整车都在外景里，直接按最终分辨率画进最终画面，没有车内那一层
+      G.uPixelAngle.value = pixelAngle * this.worldScale;
+      r.setRenderTarget(this.rtFinal);
+      r.render(world, camera);
+      G.uPixelAngle.value = pixelAngle;
+      this._mark('world');
+    } else {
+      r.setRenderTarget(this.rtScene);
+      r.render(world, camera);
+      this._mark('world');
 
-    // ---- 4. 模糊金字塔
-    this._down(this.rtScene, this.rtA[0]);
-    this._down(this.rtA[0], this.rtA[1]);
-    this._down(this.rtA[1], this.rtA[2]);
-    this._down(this.rtA[2], this.rtA[3]);
-    this._up(this.rtA[1], this.rtBlurA);
-    this._up(this.rtA[3], this.rtBlurB8);
-    this._up(this.rtBlurB8, this.rtBlurB);
-    this._mark('pyramid');
+      // ---- 4. 模糊金字塔
+      this._down(this.rtScene, this.rtA[0]);
+      this._down(this.rtA[0], this.rtA[1]);
+      this._down(this.rtA[1], this.rtA[2]);
+      this._down(this.rtA[2], this.rtA[3]);
+      this._up(this.rtA[1], this.rtBlurA);
+      this._up(this.rtA[3], this.rtBlurB8);
+      this._up(this.rtBlurB8, this.rtBlurB);
+      this._mark('pyramid');
 
-    // ---- 5. 车内
-    for (const m of glassMaterials) {
-      m.uniforms.tScene.value = this.rtScene.texture;
-      m.uniforms.tBlurA.value = this.rtBlurA.texture;
-      m.uniforms.tBlurB.value = this.rtBlurB.texture;
-      m.uniforms.uRes.value.set(this.width, this.height);
+      // ---- 5. 车内
+      for (const m of glassMaterials) {
+        m.uniforms.tScene.value = this.rtScene.texture;
+        m.uniforms.tBlurA.value = this.rtBlurA.texture;
+        m.uniforms.tBlurB.value = this.rtBlurB.texture;
+        m.uniforms.uRes.value.set(this.width, this.height);
+      }
+      bgMaterial.uniforms.tScene.value = this.rtScene.texture;
+      bgMaterial.uniforms.uRes.value.set(this.width, this.height);
+      camera.near = 0.06; // 车内的东西离眼睛很近
+      camera.updateProjectionMatrix();
+      r.setRenderTarget(this.rtFinal);
+      r.render(cabin, camera);
+      this._mark('cabin');
     }
-    bgMaterial.uniforms.tScene.value = this.rtScene.texture;
-    bgMaterial.uniforms.uRes.value.set(this.width, this.height);
-    camera.near = 0.06; // 车内的东西离眼睛很近
-    camera.updateProjectionMatrix();
-    r.setRenderTarget(this.rtFinal);
-    r.render(cabin, camera);
-    this._mark('cabin');
 
     // ---- 6. 泛光
     this._down(this.rtFinal, this.rtBloomD[0], 1.1);
